@@ -24,16 +24,25 @@ data class AppEntry(
     override fun toString(): String = "$label ($packageName)"
 }
 
+data class MemSnapshot(
+    val availMb: Int,
+    val totalMb: Int,
+    val swapUsedMb: Int,
+    val swapTotalMb: Int
+)
+
 data class ForensicsResult(
     val badge: String,
     val isWarning: Boolean,
     val summary: String,
-    val fullReport: String
+    val fullReport: String,
+    val memFusionActive: Boolean,
+    val memFusionMb: Int
 )
 
 object DeviceForensics {
 
-    private val TRANSSION_BLOAT = listOf(
+    val TRANSSION_BLOAT = listOf(
         "com.transsion.phonemaster",
         "com.transsion.phonemanager",
         "com.transsion.magazineservice.hios",
@@ -52,6 +61,19 @@ object DeviceForensics {
         "com.facebook.services",
         "com.facebook.system"
     )
+
+    fun readQuickSnapshot(context: Context): MemSnapshot {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+        val procMem = parseProcMemInfo()
+        val totalMb = (memInfo.totalMem / (1024.0 * 1024.0)).roundToInt()
+        val availMb = (memInfo.availMem / (1024.0 * 1024.0)).roundToInt()
+        val swapTotalMb = ((procMem["SwapTotal"] ?: 0L) / 1024.0).roundToInt()
+        val swapFreeMb = ((procMem["SwapFree"] ?: 0L) / 1024.0).roundToInt()
+        val swapUsedMb = (swapTotalMb - swapFreeMb).coerceAtLeast(0)
+        return MemSnapshot(availMb, totalMb, swapUsedMb, swapTotalMb)
+    }
 
     fun scanLaunchableApps(context: Context): List<AppEntry> {
         val pm = context.packageManager
@@ -87,55 +109,30 @@ object DeviceForensics {
         val memInfo = ActivityManager.MemoryInfo()
         am.getMemoryInfo(memInfo)
 
+        val snap = readQuickSnapshot(context)
         val procMem = parseProcMemInfo()
         val shizukuReady = ShizukuBridge.isReady()
         val shizukuUid = if (shizukuReady) ShizukuBridge.getUid() else -1
 
-        val swapsText = if (shizukuReady) {
-            ShizukuBridge.runCommand("cat /proc/swaps")
-        } else {
-            readTextSafe("/proc/swaps")
-        }
-
-        val zramDetail = if (shizukuReady) {
-            ShizukuBridge.runCommand(
-                "echo disksize=$(cat /sys/block/zram0/disksize 2>/dev/null); " +
-                    "echo algo=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null); " +
-                    "echo mm_stat=$(cat /sys/block/zram0/mm_stat 2>/dev/null)"
-            )
-        } else {
-            null
-        }
-
-        val zramSizeMb = extractZramMb(zramDetail) ?: readZramDiskSizeMb()
         val gpu = queryGpuInfo()
         val boardPlatform = getSysProp("ro.board.platform")
         val hwName = getSysProp("ro.hardware")
+        val memFusionOn = getSysProp("persist.vendor.swapfile_enable") == "true"
+        val memFusionMb = getSysProp("persist.vendor.swapfile_size_mb").toIntOrNull() ?: 0
         val display = getDisplayInfo(context)
         val cpuLines = readCpuFreqs()
-
-        val totalRamMb = memInfo.totalMem / (1024.0 * 1024.0)
-        val availRamMb = memInfo.availMem / (1024.0 * 1024.0)
-        val swapTotalMb = (procMem["SwapTotal"] ?: 0L) / 1024.0
-        val swapFreeMb = (procMem["SwapFree"] ?: 0L) / 1024.0
-        val swapUsedMb = (swapTotalMb - swapFreeMb).coerceAtLeast(0.0)
 
         val isPowerVr = gpu.renderer.contains("PowerVR", ignoreCase = true) ||
             boardPlatform.contains("sp9863", ignoreCase = true)
 
         val pm = context.packageManager
-        val activeBloat = TRANSSION_BLOAT.filter { isPackageEnabled(pm, it) }
+        val installedBloat = TRANSSION_BLOAT.filter { isPackageInstalled(pm, it) }
+        val suspendedBloat = QuarantineStore.getBloatSuspended(context)
         val overlayAllowed = Settings.canDrawOverlays(context)
 
         val privThermals = if (shizukuReady) {
             ShizukuBridge.runCommand(
-                "grep -H . /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp 2>/dev/null | head -n 16"
-            )
-        } else null
-
-        val privProps = if (shizukuReady) {
-            ShizukuBridge.runCommand(
-                "getprop | grep -iE 'zram|swap|memfusion|ram|hwui|lmk|freezer' | head -n 25"
+                "grep -H . /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp 2>/dev/null | head -n 10"
             )
         } else null
 
@@ -144,73 +141,67 @@ object DeviceForensics {
         } else null
 
         val topRamHogs = if (shizukuReady) {
-            ShizukuBridge.runCommand("dumpsys meminfo | sed -n '/Total PSS by process:/,/Total PSS by OOM adjustment:/p' | head -n 18")
+            ShizukuBridge.runCommand("dumpsys meminfo | sed -n '/Total PSS by process:/,/Total PSS by OOM adjustment:/p' | head -n 16")
         } else null
 
         val targetAudit = if (shizukuReady && !targetPkg.isNullOrBlank()) {
-            val dex = ShizukuBridge.runCommand("dumpsys package $targetPkg | grep -E 'versionCode|status=|reason=|arm' | head -n 10")
-            val mem = ShizukuBridge.runCommand("dumpsys meminfo $targetPkg | grep -E 'TOTAL|Native Heap|Dalvik Heap|Views:|AppContexts:' | head -n 10")
-            "Dexopt:\n$dex\n\nMeminfo:\n$mem"
+            val dex = ShizukuBridge.runCommand(
+                "dumpsys package $targetPkg | sed -n '/Dexopt state:/,/Compiler stats:/p' | head -n 8"
+            )
+            val mem = ShizukuBridge.runCommand(
+                "dumpsys meminfo $targetPkg | grep -E 'TOTAL PSS|TOTAL:|Native Heap|Dalvik Heap|Views:|AppContexts:' | head -n 10"
+            )
+            "Dexopt:\n${dex.orEmpty().ifBlank { "(not yet compiled)" }}\n\nMeminfo:\n${mem.orEmpty().ifBlank { "(not currently in RAM)" }}"
         } else null
 
-        val heavySwapPressure = swapUsedMb > 700.0 || memInfo.lowMemory
+        val heavySwapPressure = snap.swapUsedMb > 700 || memInfo.lowMemory
 
         val badge = when {
-            shizukuReady && heavySwapPressure -> "UID $shizukuUid ACTIVE • HIGH SWAP"
-            shizukuReady -> "UID $shizukuUid ACTIVE • READY"
+            shizukuReady && heavySwapPressure -> "UID $shizukuUid READY • HIGH SWAP"
+            shizukuReady -> "UID $shizukuUid READY • OPTIMIZED"
             heavySwapPressure -> "HIGH SWAP / RAM BOTTLENECK"
             else -> "UNPRIVILEGED MODE"
         }
 
         val summary = buildString {
-            appendLine("Free RAM: ${availRamMb.roundToInt()} MB / ${totalRamMb.roundToInt()} MB | Swap Used: ${swapUsedMb.roundToInt()} / ${swapTotalMb.roundToInt()} MB")
-            appendLine("Shizuku Bridge: ${if (shizukuReady) "CONNECTED (UID=$shizukuUid)" else "Not connected yet"}")
-            appendLine("Android Go Overlay: ${if (overlayAllowed) "UNLOCKED" else "Blocked by Go OS"}")
-            appendLine("Target: ${targetPkg ?: "None selected"} | HiOS Bloat Active: ${activeBloat.size}")
+            appendLine("Free RAM: ${snap.availMb} MB / ${snap.totalMb} MB | Swap Used: ${snap.swapUsedMb} / ${snap.swapTotalMb} MB")
+            appendLine("AOSP Freezer: ${freezerState ?: "unknown"} | MemFusion Swapfile: ${if (memFusionOn && memFusionMb > 0) "$memFusionMb MB (eMMC!)" else "OFF"}")
+            appendLine("Bloat Installed: ${installedBloat.size} | Quarantined: ${suspendedBloat.size}")
+            appendLine("Session Frozen Apps: ${QuarantineStore.getSessionSuspended(context).size} | Overlay: ${if (overlayAllowed) "OK" else "Locked"}")
         }.trim()
 
         val report = buildString {
-            appendLine("=== HYPERLAUNCH PHASE 2 REPORT ===")
+            appendLine("=== HYPERLAUNCH PHASE 3 REPORT ===")
             appendLine("Model: ${Build.MANUFACTURER} ${Build.MODEL} | Build: ${Build.DISPLAY}")
-            appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | GoFlag=${am.isLowRamDevice} | ABIs=${Build.SUPPORTED_ABIS.joinToString()}")
+            appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | Go=${am.isLowRamDevice} | ABIs=${Build.SUPPORTED_ABIS.joinToString()}")
             appendLine("Board: $boardPlatform | Hardware: $hwName | Display: $display")
             appendLine("Shizuku: ready=$shizukuReady | uid=$shizukuUid | OverlayAllowed=$overlayAllowed")
-            appendLine("GPU: ${gpu.renderer} (${gpu.version}) | PowerVR Guard=$isPowerVr")
+            appendLine("GPU: ${gpu.renderer} | PowerVR Guard=$isPowerVr")
             appendLine()
             appendLine("--- MEMORY & SWAP ---")
-            appendLine("RAM: avail=${availRamMb.roundToInt()} MB / total=${totalRamMb.roundToInt()} MB | lowMemory=${memInfo.lowMemory}")
-            appendLine("Swap: used=${swapUsedMb.roundToInt()} MB / total=${swapTotalMb.roundToInt()} MB | SwapCached=${(procMem["SwapCached"] ?: 0L) / 1024} MB")
-            appendLine("zRAM size: ${if (zramSizeMb >= 0) "${zramSizeMb.roundToInt()} MB" else "Restricted"}")
-            if (!zramDetail.isNullOrBlank()) appendLine("zRAM sysfs:\n$zramDetail")
-            appendLine("/proc/swaps:\n${swapsText ?: "Restricted without Shizuku"}")
-            appendLine()
-            appendLine("--- PRIVILEGED SYSTEM STATE ---")
+            appendLine("RAM: avail=${snap.availMb} MB / total=${snap.totalMb} MB | lowMemory=${memInfo.lowMemory}")
+            appendLine("Swap: used=${snap.swapUsedMb} MB / total=${snap.swapTotalMb} MB | SwapCached=${(procMem["SwapCached"] ?: 0L) / 1024} MB")
+            appendLine("MemFusion: enable=$memFusionOn | swapfile_size_mb=$memFusionMb")
             appendLine("cached_apps_freezer: ${freezerState ?: "Need Shizuku"}")
-            if (!privProps.isNullOrBlank()) appendLine("System Props:\n$privProps")
-            if (!privThermals.isNullOrBlank()) appendLine("Thermals:\n$privThermals")
+            if (!privThermals.isNullOrBlank()) appendLine("\nThermals:\n$privThermals")
             if (!topRamHogs.isNullOrBlank()) appendLine("\n--- TOP RAM PROCESSES ---\n$topRamHogs")
             if (!targetAudit.isNullOrBlank()) appendLine("\n--- TARGET AUDIT ($targetPkg) ---\n$targetAudit")
             appendLine()
             appendLine("--- CPU CORES ---")
             cpuLines.forEach { appendLine(it) }
             appendLine()
-            appendLine("--- ENABLED TRANSSION/BLOAT (${activeBloat.size}) ---")
-            activeBloat.forEach { appendLine(it) }
+            appendLine("--- BLOAT STATUS (${installedBloat.size} installed, ${suspendedBloat.size} quarantined) ---")
+            installedBloat.forEach { appendLine("$it [${if (it in suspendedBloat) "QUARANTINED" else "active"}]") }
         }
 
         return ForensicsResult(
             badge = badge,
             isWarning = heavySwapPressure || !shizukuReady,
             summary = summary,
-            fullReport = report
+            fullReport = report,
+            memFusionActive = memFusionOn && memFusionMb > 0,
+            memFusionMb = memFusionMb
         )
-    }
-
-    private fun extractZramMb(zramDetail: String?): Double? {
-        if (zramDetail.isNullOrBlank()) return null
-        val match = Regex("disksize=(\\d+)").find(zramDetail) ?: return null
-        val bytes = match.groupValues[1].toLongOrNull() ?: return null
-        return bytes / (1024.0 * 1024.0)
     }
 
     private fun parseProcMemInfo(): Map<String, Long> {
@@ -233,11 +224,6 @@ object DeviceForensics {
         File(path).readText().trim().ifEmpty { null }
     } catch (_: Throwable) {
         null
-    }
-
-    private fun readZramDiskSizeMb(): Double {
-        val txt = readTextSafe("/sys/block/zram0/disksize")?.toLongOrNull() ?: return -1.0
-        return txt / (1024.0 * 1024.0)
     }
 
     private fun readCpuFreqs(): List<String> {
@@ -263,9 +249,10 @@ object DeviceForensics {
         return "${dm.widthPixels}x${dm.heightPixels} @ ${dm.densityDpi} dpi (${"%.1f".format(refresh)} Hz)"
     }
 
-    private fun isPackageEnabled(pm: PackageManager, pkg: String): Boolean = try {
+    private fun isPackageInstalled(pm: PackageManager, pkg: String): Boolean = try {
         @Suppress("DEPRECATION")
-        pm.getApplicationInfo(pkg, 0).enabled
+        pm.getApplicationInfo(pkg, 0)
+        true
     } catch (_: Throwable) {
         false
     }
