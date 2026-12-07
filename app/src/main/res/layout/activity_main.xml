@@ -14,7 +14,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="HyperLaunch • Phase 2"
+            android:text="HyperLaunch • Phase 3"
             android:textColor="#58A6FF"
             android:textSize="22sp"
             android:textStyle="bold" />
@@ -23,17 +23,18 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Shizuku UID 2000 Bridge &amp; Deep Swap Audit"
+            android:text="Zero-Swap Quarantine &amp; HiOS Bloat Freezer"
             android:textColor="#8B949E"
             android:textSize="13sp" />
 
+        <!-- Shizuku Card -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="12dp"
             android:background="#161B22"
             android:orientation="vertical"
-            android:padding="14dp">
+            android:padding="12dp">
 
             <TextView
                 android:id="@+id/tvShizukuState"
@@ -41,22 +42,22 @@
                 android:layout_height="wrap_content"
                 android:text="Shizuku: Checking..."
                 android:textColor="#D29922"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvShizukuHelp"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Waiting for Shizuku service..."
+                android:layout_marginTop="3dp"
+                android:text="Checking UID 2000 bridge..."
                 android:textColor="#8B949E"
                 android:textSize="12sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:orientation="horizontal">
 
                 <Button
@@ -74,22 +75,126 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
-                    android:text="Unlock Go Overlay" />
+                    android:text="Go Overlay" />
             </LinearLayout>
         </LinearLayout>
 
+        <!-- MemFusion Warning Card -->
+        <LinearLayout
+            android:id="@+id/cardMemFusion"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="#2D1B1E"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvMemFusionWarn"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="MemFusion eMMC Swap Detected"
+                android:textColor="#FFA198"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="Tecno MemFusion uses slow eMMC storage as swap. Test Phase 3 now, then try turning MemFusion OFF in Settings -> Special Function / My Phone -> RAM for even smoother performance."
+                android:textColor="#E6EDF3"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnOpenSettings"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Open Phone Settings" />
+        </LinearLayout>
+
+        <!-- System & HiOS Bloat Controls -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:background="#161B22"
             android:orientation="vertical"
-            android:padding="14dp">
+            android:padding="12dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="TARGET APP / GAME FOR AUDIT"
+                android:text="SYSTEM &amp; HIOS BLOAT QUARANTINE"
+                android:textColor="#8B949E"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnSystemTune"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:text="Enable Freezer" />
+
+                <Button
+                    android:id="@+id/btnRevertTune"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="Revert Tune" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnQuarantineBloat"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:text="Freeze 10 Bloat" />
+
+                <Button
+                    android:id="@+id/btnRestoreBloat"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="Restore Bloat" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Target Launch Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="#161B22"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="TARGET APP / GAME LAUNCHER"
                 android:textColor="#8B949E"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -100,15 +205,41 @@
                 android:layout_height="44dp"
                 android:layout_marginTop="6dp"
                 android:background="#0D1117" />
+
+            <CheckBox
+                android:id="@+id/cbDeepSuspend"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:checked="true"
+                android:text="Deep-Suspend background RAM hogs (tap Restore Session after)"
+                android:textColor="#E6EDF3"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnTurboLaunch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Quarantine RAM &amp; Launch Target" />
+
+            <Button
+                android:id="@+id/btnRestoreSession"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Restore Session Apps" />
         </LinearLayout>
 
+        <!-- Action Status Card -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:background="#161B22"
             android:orientation="vertical"
-            android:padding="14dp">
+            android:padding="12dp">
 
             <TextView
                 android:id="@+id/tvHealthBadge"
@@ -123,16 +254,26 @@
                 android:id="@+id/tvHealthDetail"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="Gathering RAM, swap, CPU, and GPU telemetry."
+                android:layout_marginTop="4dp"
+                android:text="Ready."
                 android:textColor="#E6EDF3"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tvActionResult"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:fontFamily="monospace"
+                android:text="Last action: none yet"
+                android:textColor="#58A6FF"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:orientation="horizontal">
 
             <Button
@@ -155,7 +296,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
             android:text="LIVE TELEMETRY REPORT"
             android:textColor="#8B949E"
             android:textSize="12sp"
