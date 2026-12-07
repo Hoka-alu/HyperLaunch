@@ -2,10 +2,12 @@ package com.hyperlaunch.app
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.opengl.GLES20
 import android.os.Build
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import java.io.File
@@ -13,6 +15,14 @@ import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLContext
 import kotlin.math.roundToInt
+
+data class AppEntry(
+    val label: String,
+    val packageName: String,
+    val isSystem: Boolean
+) {
+    override fun toString(): String = "$label ($packageName)"
+}
 
 data class ForensicsResult(
     val badge: String,
@@ -22,12 +32,6 @@ data class ForensicsResult(
 )
 
 object DeviceForensics {
-
-    private val KNOWN_TARGETS = listOf(
-        "com.zhiliaoapp.musically" to "TikTok",
-        "com.ss.android.ugc.trill" to "TikTok (Asia/Trill)",
-        "com.zhiliaoapp.musically.go" to "TikTok Lite"
-    )
 
     private val TRANSSION_BLOAT = listOf(
         "com.transsion.phonemaster",
@@ -49,111 +53,165 @@ object DeviceForensics {
         "com.facebook.system"
     )
 
-    fun collect(context: Context): ForensicsResult {
+    fun scanLaunchableApps(context: Context): List<AppEntry> {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        val resolved = pm.queryIntentActivities(intent, 0)
+        val seen = HashSet<String>()
+        val apps = mutableListOf<AppEntry>()
+
+        for (ri in resolved) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg == context.packageName || !seen.add(pkg)) continue
+            val appInfo = ri.activityInfo.applicationInfo
+            val isSys = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+            apps += AppEntry(label, pkg, isSys)
+        }
+
+        return apps.sortedWith(
+            compareBy<AppEntry> {
+                when {
+                    it.packageName.contains("musically") || it.packageName.contains("trill") -> 0
+                    !it.isSystem -> 1
+                    else -> 2
+                }
+            }.thenBy { it.label.lowercase() }
+        )
+    }
+
+    fun collect(context: Context, targetPkg: String?): ForensicsResult {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val memInfo = ActivityManager.MemoryInfo()
         am.getMemoryInfo(memInfo)
 
         val procMem = parseProcMemInfo()
-        val swapsText = readTextSafe("/proc/swaps")
+        val shizukuReady = ShizukuBridge.isReady()
+        val shizukuUid = if (shizukuReady) ShizukuBridge.getUid() else -1
+
+        val swapsText = if (shizukuReady) {
+            ShizukuBridge.runCommand("cat /proc/swaps")
+        } else {
+            readTextSafe("/proc/swaps")
+        }
+
+        val zramDetail = if (shizukuReady) {
+            ShizukuBridge.runCommand(
+                "echo disksize=$(cat /sys/block/zram0/disksize 2>/dev/null); " +
+                    "echo algo=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null); " +
+                    "echo mm_stat=$(cat /sys/block/zram0/mm_stat 2>/dev/null)"
+            )
+        } else {
+            null
+        }
+
+        val zramSizeMb = extractZramMb(zramDetail) ?: readZramDiskSizeMb()
         val gpu = queryGpuInfo()
         val boardPlatform = getSysProp("ro.board.platform")
         val hwName = getSysProp("ro.hardware")
         val display = getDisplayInfo(context)
         val cpuLines = readCpuFreqs()
-        val thermals = readThermals()
 
         val totalRamMb = memInfo.totalMem / (1024.0 * 1024.0)
         val availRamMb = memInfo.availMem / (1024.0 * 1024.0)
         val swapTotalMb = (procMem["SwapTotal"] ?: 0L) / 1024.0
         val swapFreeMb = (procMem["SwapFree"] ?: 0L) / 1024.0
         val swapUsedMb = (swapTotalMb - swapFreeMb).coerceAtLeast(0.0)
-        val zramSizeMb = readZramDiskSizeMb()
 
         val isPowerVr = gpu.renderer.contains("PowerVR", ignoreCase = true) ||
             boardPlatform.contains("sp9863", ignoreCase = true)
 
-        val memFusionSuspected = swapTotalMb > 1536.0 && (zramSizeMb <= 0.0 || swapTotalMb > zramSizeMb + 256.0)
+        val pm = context.packageManager
+        val activeBloat = TRANSSION_BLOAT.filter { isPackageEnabled(pm, it) }
+        val overlayAllowed = Settings.canDrawOverlays(context)
+
+        val privThermals = if (shizukuReady) {
+            ShizukuBridge.runCommand(
+                "for z in /sys/class/thermal/thermal_zone*; do " +
+                    "echo \"$(cat $z/type 2>/dev/null): $(cat $z/temp 2>/dev/null)\"; done | head -n 10"
+            )
+        } else null
+
+        val privProps = if (shizukuReady) {
+            ShizukuBridge.runCommand(
+                "getprop | grep -iE 'zram|swap|memfusion|ram|hwui|lmk|freezer' | head -n 25"
+            )
+        } else null
+
+        val freezerState = if (shizukuReady) {
+            ShizukuBridge.runCommand("settings get global cached_apps_freezer")
+        } else null
+
+        val topRamHogs = if (shizukuReady) {
+            ShizukuBridge.runCommand("dumpsys meminfo | sed -n '/Total PSS by process:/,/Total PSS by OOM adjustment:/p' | head -n 18")
+        } else null
+
+        val targetAudit = if (shizukuReady && !targetPkg.isNullOrBlank()) {
+            val dex = ShizukuBridge.runCommand("dumpsys package $targetPkg | grep -E 'versionCode|status=|reason=|arm' | head -n 10")
+            val mem = ShizukuBridge.runCommand("dumpsys meminfo $targetPkg | grep -E 'TOTAL|Native Heap|Dalvik Heap|Views:|AppContexts:' | head -n 10")
+            "Dexopt:\n$dex\n\nMeminfo:\n$mem"
+        } else null
+
         val heavySwapPressure = swapUsedMb > 700.0 || memInfo.lowMemory
 
-        val pm = context.packageManager
-        val installedTargets = KNOWN_TARGETS.mapNotNull { (pkg, label) ->
-            getAppVersion(pm, pkg)?.let { "$label ($pkg) v$it" }
-        }
-        val activeBloat = TRANSSION_BLOAT.filter { isPackageEnabled(pm, it) }
-
-        val warnings = mutableListOf<String>()
-        if (memInfo.lowMemory || availRamMb < 450.0) {
-            warnings += "Critical free RAM (${availRamMb.roundToInt()} MB free)"
-        }
-        if (memFusionSuspected) {
-            warnings += "eMMC Swap / MemFusion detected (${swapTotalMb.roundToInt()} MB total swap)"
-        }
-        if (heavySwapPressure) {
-            warnings += "Heavy swap usage (${swapUsedMb.roundToInt()} MB actively swapped)"
-        }
-        if (isPowerVr) {
-            warnings += "PowerVR GPU detected -> OpenGL ES safe-mode locked (Vulkan blocked)"
-        }
-
         val badge = when {
-            heavySwapPressure || availRamMb < 400 -> "HIGH SWAP / RAM BOTTLENECK"
-            memFusionSuspected -> "MEMFUSION DETECTED (THROTTLING RISK)"
-            else -> "BASELINE CAPTURED"
+            shizukuReady && heavySwapPressure -> "UID $shizukuUid ACTIVE • HIGH SWAP"
+            shizukuReady -> "UID $shizukuUid ACTIVE • READY"
+            heavySwapPressure -> "HIGH SWAP / RAM BOTTLENECK"
+            else -> "UNPRIVILEGED MODE"
         }
 
         val summary = buildString {
-            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
-            appendLine("Free RAM: ${availRamMb.roundToInt()} MB / ${totalRamMb.roundToInt()} MB (LowMem=${memInfo.lowMemory})")
-            appendLine("Swap Used: ${swapUsedMb.roundToInt()} MB / ${swapTotalMb.roundToInt()} MB (zRAM=${if (zramSizeMb > 0) "${zramSizeMb.roundToInt()} MB" else "unreadable"})")
-            appendLine("GPU: ${gpu.renderer}")
-            appendLine("HiOS/Bloat Active: ${activeBloat.size} packages")
-            if (warnings.isNotEmpty()) {
-                appendLine("Flags: ${warnings.joinToString(" | ")}")
-            }
+            appendLine("Free RAM: ${availRamMb.roundToInt()} MB / ${totalRamMb.roundToInt()} MB | Swap Used: ${swapUsedMb.roundToInt()} / ${swapTotalMb.roundToInt()} MB")
+            appendLine("Shizuku Bridge: ${if (shizukuReady) "CONNECTED (UID=$shizukuUid)" else "Not connected yet"}")
+            appendLine("Android Go Overlay: ${if (overlayAllowed) "UNLOCKED" else "Blocked by Go OS"}")
+            appendLine("Target: ${targetPkg ?: "None selected"} | HiOS Bloat Active: ${activeBloat.size}")
         }.trim()
 
         val report = buildString {
-            appendLine("=== HYPERLAUNCH PHASE 1 REPORT ===")
-            appendLine("Model: ${Build.MANUFACTURER} ${Build.MODEL} | Device: ${Build.DEVICE} | Product: ${Build.PRODUCT}")
-            appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | GoFlag=${am.isLowRamDevice}")
-            appendLine("Build: ${Build.DISPLAY}")
-            appendLine("Board: $boardPlatform | Hardware: $hwName | ABIs: ${Build.SUPPORTED_ABIS.joinToString()}")
-            appendLine("Display: $display")
-            appendLine()
-            appendLine("--- GPU (EGL Probe) ---")
-            appendLine("Vendor: ${gpu.vendor}")
-            appendLine("Renderer: ${gpu.renderer}")
-            appendLine("Version: ${gpu.version}")
-            appendLine("PowerVR Vulkan Guard: ${if (isPowerVr) "ACTIVE (use skiagl/skiaglthreaded)" else "Not PowerVR"}")
+            appendLine("=== HYPERLAUNCH PHASE 2 REPORT ===")
+            appendLine("Model: ${Build.MANUFACTURER} ${Build.MODEL} | Build: ${Build.DISPLAY}")
+            appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | GoFlag=${am.isLowRamDevice} | ABIs=${Build.SUPPORTED_ABIS.joinToString()}")
+            appendLine("Board: $boardPlatform | Hardware: $hwName | Display: $display")
+            appendLine("Shizuku: ready=$shizukuReady | uid=$shizukuUid | OverlayAllowed=$overlayAllowed")
+            appendLine("GPU: ${gpu.renderer} (${gpu.version}) | PowerVR Guard=$isPowerVr")
             appendLine()
             appendLine("--- MEMORY & SWAP ---")
-            appendLine("ActivityManager Total: ${totalRamMb.roundToInt()} MB | Avail: ${availRamMb.roundToInt()} MB | Threshold: ${(memInfo.threshold / (1024 * 1024))} MB | lowMemory=${memInfo.lowMemory}")
-            listOf("MemTotal", "MemFree", "MemAvailable", "Buffers", "Cached", "SwapCached", "SwapTotal", "SwapFree", "Active", "Inactive", "Dirty", "Writeback").forEach { key ->
-                procMem[key]?.let { kb -> appendLine("$key: ${kb / 1024} MB ($kb kB)") }
-            }
-            appendLine("zRAM disksize: ${if (zramSizeMb >= 0) "${zramSizeMb.roundToInt()} MB" else "Permission restricted (normal without root/ADB)"}")
-            appendLine("/proc/swaps:\n${swapsText ?: "Permission restricted (will read via Shizuku/ADB in Phase 2)"}")
+            appendLine("RAM: avail=${availRamMb.roundToInt()} MB / total=${totalRamMb.roundToInt()} MB | lowMemory=${memInfo.lowMemory}")
+            appendLine("Swap: used=${swapUsedMb.roundToInt()} MB / total=${swapTotalMb.roundToInt()} MB | SwapCached=${(procMem["SwapCached"] ?: 0L) / 1024} MB")
+            appendLine("zRAM size: ${if (zramSizeMb >= 0) "${zramSizeMb.roundToInt()} MB" else "Restricted"}")
+            if (!zramDetail.isNullOrBlank()) appendLine("zRAM sysfs:\n$zramDetail")
+            appendLine("/proc/swaps:\n${swapsText ?: "Restricted without Shizuku"}")
+            appendLine()
+            appendLine("--- PRIVILEGED SYSTEM STATE ---")
+            appendLine("cached_apps_freezer: ${freezerState ?: "Need Shizuku"}")
+            if (!privProps.isNullOrBlank()) appendLine("System Props:\n$privProps")
+            if (!privThermals.isNullOrBlank()) appendLine("Thermals:\n$privThermals")
+            if (!topRamHogs.isNullOrBlank()) appendLine("\n--- TOP RAM PROCESSES ---\n$topRamHogs")
+            if (!targetAudit.isNullOrBlank()) appendLine("\n--- TARGET AUDIT ($targetPkg) ---\n$targetAudit")
             appendLine()
             appendLine("--- CPU CORES ---")
             cpuLines.forEach { appendLine(it) }
             appendLine()
-            appendLine("--- THERMALS ---")
-            if (thermals.isEmpty()) appendLine("Unavailable without ADB/Shizuku") else thermals.forEach { appendLine(it) }
-            appendLine()
-            appendLine("--- INSTALLED TARGETS ---")
-            if (installedTargets.isEmpty()) appendLine("No TikTok variant detected") else installedTargets.forEach { appendLine(it) }
-            appendLine()
             appendLine("--- ENABLED TRANSSION/BLOAT (${activeBloat.size}) ---")
-            if (activeBloat.isEmpty()) appendLine("None detected") else activeBloat.forEach { appendLine(it) }
+            activeBloat.forEach { appendLine(it) }
         }
 
         return ForensicsResult(
             badge = badge,
-            isWarning = heavySwapPressure || memFusionSuspected,
+            isWarning = heavySwapPressure || !shizukuReady,
             summary = summary,
             fullReport = report
         )
+    }
+
+    private fun extractZramMb(zramDetail: String?): Double? {
+        if (zramDetail.isNullOrBlank()) return null
+        val match = Regex("disksize=(\\d+)").find(zramDetail) ?: return null
+        val bytes = match.groupValues[1].toLongOrNull() ?: return null
+        return bytes / (1024.0 * 1024.0)
     }
 
     private fun parseProcMemInfo(): Map<String, Long> {
@@ -196,23 +254,6 @@ object DeviceForensics {
         return list
     }
 
-    private fun readThermals(): List<String> {
-        val result = mutableListOf<String>()
-        try {
-            val dir = File("/sys/class/thermal")
-            dir.listFiles()?.filter { it.name.startsWith("thermal_zone") }?.sortedBy { it.name }?.take(8)?.forEach { zone ->
-                val type = readTextSafe("${zone.absolutePath}/type") ?: zone.name
-                val raw = readTextSafe("${zone.absolutePath}/temp")?.toDoubleOrNull()
-                if (raw != null) {
-                    val celsius = if (raw > 1000) raw / 1000.0 else raw
-                    result += "$type: ${"%.1f".format(celsius)}°C"
-                }
-            }
-        } catch (_: Throwable) {
-        }
-        return result
-    }
-
     private fun getDisplayInfo(context: Context): String {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val dm = DisplayMetrics()
@@ -223,17 +264,9 @@ object DeviceForensics {
         return "${dm.widthPixels}x${dm.heightPixels} @ ${dm.densityDpi} dpi (${"%.1f".format(refresh)} Hz)"
     }
 
-    private fun getAppVersion(pm: PackageManager, pkg: String): String? = try {
-        @Suppress("DEPRECATION")
-        pm.getPackageInfo(pkg, 0).versionName ?: "installed"
-    } catch (_: Throwable) {
-        null
-    }
-
     private fun isPackageEnabled(pm: PackageManager, pkg: String): Boolean = try {
         @Suppress("DEPRECATION")
-        val info: ApplicationInfo = pm.getApplicationInfo(pkg, 0)
-        info.enabled
+        pm.getApplicationInfo(pkg, 0).enabled
     } catch (_: Throwable) {
         false
     }
