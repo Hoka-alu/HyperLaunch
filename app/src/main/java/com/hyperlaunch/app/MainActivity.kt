@@ -12,6 +12,8 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -23,14 +25,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvShizukuHelp: TextView
     private lateinit var btnShizukuAction: Button
     private lateinit var btnUnlockOverlay: Button
+    private lateinit var cardMemFusion: LinearLayout
+    private lateinit var tvMemFusionWarn: TextView
     private lateinit var spTargetApp: Spinner
+    private lateinit var cbDeepSuspend: CheckBox
     private lateinit var tvHealthBadge: TextView
     private lateinit var tvHealthDetail: TextView
+    private lateinit var tvActionResult: TextView
     private lateinit var tvReport: TextView
 
     private var appList: List<AppEntry> = emptyList()
     private var selectedPkg: String? = null
     private var latestReport: String = ""
+    private var lastActionLog: String = "none yet"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,31 +47,56 @@ class MainActivity : AppCompatActivity() {
         tvShizukuHelp = findViewById(R.id.tvShizukuHelp)
         btnShizukuAction = findViewById(R.id.btnShizukuAction)
         btnUnlockOverlay = findViewById(R.id.btnUnlockOverlay)
+        cardMemFusion = findViewById(R.id.cardMemFusion)
+        tvMemFusionWarn = findViewById(R.id.tvMemFusionWarn)
         spTargetApp = findViewById(R.id.spTargetApp)
+        cbDeepSuspend = findViewById(R.id.cbDeepSuspend)
         tvHealthBadge = findViewById(R.id.tvHealthBadge)
         tvHealthDetail = findViewById(R.id.tvHealthDetail)
+        tvActionResult = findViewById(R.id.tvActionResult)
         tvReport = findViewById(R.id.tvReport)
 
         btnShizukuAction.setOnClickListener { handleShizukuButton() }
         btnUnlockOverlay.setOnClickListener { unlockAndroidGoOverlay() }
-        findViewById<Button>(R.id.btnRefresh).setOnClickListener { runScan() }
+        findViewById<Button>(R.id.btnOpenSettings).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
 
+        findViewById<Button>(R.id.btnSystemTune).setOnClickListener {
+            runEngineAction { QuarantineEngine.applySystemZeroSwapTune(applicationContext) }
+        }
+        findViewById<Button>(R.id.btnRevertTune).setOnClickListener {
+            runEngineAction { QuarantineEngine.revertSystemZeroSwapTune(applicationContext) }
+        }
+        findViewById<Button>(R.id.btnQuarantineBloat).setOnClickListener {
+            runEngineAction { QuarantineEngine.quarantineHiOsBloat(applicationContext) }
+        }
+        findViewById<Button>(R.id.btnRestoreBloat).setOnClickListener {
+            runEngineAction { QuarantineEngine.restoreHiOsBloat(applicationContext) }
+        }
+        findViewById<Button>(R.id.btnTurboLaunch).setOnClickListener {
+            launchWithQuarantine()
+        }
+        findViewById<Button>(R.id.btnRestoreSession).setOnClickListener {
+            runEngineAction { QuarantineEngine.restoreSessionApps(applicationContext) }
+        }
+
+        findViewById<Button>(R.id.btnRefresh).setOnClickListener { runScan() }
         findViewById<Button>(R.id.btnCopy).setOnClickListener {
             if (latestReport.isBlank()) {
                 Toast.makeText(this, "Wait for scan to finish", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
+            val full = "$latestReport\n\n--- LAST QUARANTINE ACTION ---\n$lastActionLog"
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("HyperLaunch Phase 2 Report", latestReport))
-            Toast.makeText(this, "Phase 2 report copied!", Toast.LENGTH_SHORT).show()
+            cm.setPrimaryClip(ClipData.newPlainText("HyperLaunch Phase 3 Report", full))
+            Toast.makeText(this, "Phase 3 report copied!", Toast.LENGTH_SHORT).show()
         }
 
         ShizukuBridge.init {
             runOnUiThread {
                 updateShizukuUi()
-                if (ShizukuBridge.isReady()) {
-                    runScan()
-                }
+                if (ShizukuBridge.isReady()) runScan()
             }
         }
 
@@ -76,6 +108,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateShizukuUi()
+        runScan()
     }
 
     override fun onDestroy() {
@@ -83,16 +116,59 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun runEngineAction(block: () -> QuarantineReport) {
+        if (!ShizukuBridge.isReady()) {
+            Toast.makeText(this, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        tvActionResult.text = "Running privileged operation..."
+        Thread {
+            val res = block()
+            runOnUiThread {
+                lastActionLog = "${res.title}\n${res.details}"
+                tvActionResult.text = lastActionLog
+                Toast.makeText(this, res.title, Toast.LENGTH_LONG).show()
+                runScan()
+            }
+        }.start()
+    }
+
+    private fun launchWithQuarantine() {
+        val target = selectedPkg
+        if (target.isNullOrBlank()) {
+            Toast.makeText(this, "Pick a target app first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!ShizukuBridge.isReady()) {
+            Toast.makeText(this, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val deepSuspend = cbDeepSuspend.isChecked
+        tvActionResult.text = "Quarantining RAM hogs before launching $target..."
+
+        Thread {
+            val res = QuarantineEngine.runPreLaunchQuarantine(applicationContext, target, deepSuspend)
+            val launchIntent = packageManager.getLaunchIntentForPackage(target)
+            runOnUiThread {
+                lastActionLog = "${res.title}\n${res.details}"
+                tvActionResult.text = lastActionLog
+                Toast.makeText(this, res.title, Toast.LENGTH_LONG).show()
+                if (launchIntent != null) {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(launchIntent)
+                } else {
+                    Toast.makeText(this, "Cannot launch $target", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
     private fun loadAppList() {
         Thread {
             val loaded = DeviceForensics.scanLaunchableApps(applicationContext)
             runOnUiThread {
                 appList = loaded
-                val adapter = ArrayAdapter(
-                    this,
-                    android.R.layout.simple_spinner_item,
-                    loaded
-                )
+                val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, loaded)
                 adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
                 spTargetApp.adapter = adapter
                 selectedPkg = loaded.firstOrNull()?.packageName
@@ -119,26 +195,26 @@ class MainActivity : AppCompatActivity() {
             ShizukuStatus.NOT_INSTALLED -> {
                 tvShizukuState.text = "Shizuku: Not Installed"
                 tvShizukuState.setTextColor(Color.parseColor("#F85149"))
-                tvShizukuHelp.text = "Tap button below to download official Shizuku APK (free, no root)."
+                tvShizukuHelp.text = "Tap button below to download official Shizuku."
                 btnShizukuAction.text = "Get Shizuku"
                 btnUnlockOverlay.isEnabled = false
             }
             ShizukuStatus.NOT_RUNNING -> {
-                tvShizukuState.text = "Shizuku: Installed, Not Running"
+                tvShizukuState.text = "Shizuku: Not Running"
                 tvShizukuState.setTextColor(Color.parseColor("#D29922"))
-                tvShizukuHelp.text = "Open Shizuku -> Pair -> Start via Wireless Debugging (needs Wi-Fi on for 10s)."
+                tvShizukuHelp.text = "Start Shizuku via Termux (bash ~/sz.sh) or Wireless Debugging."
                 btnShizukuAction.text = "Open Shizuku"
                 btnUnlockOverlay.isEnabled = false
             }
             ShizukuStatus.PERMISSION_REQUIRED -> {
-                tvShizukuState.text = "Shizuku: Running (Needs Permission)"
+                tvShizukuState.text = "Shizuku: Needs Permission"
                 tvShizukuState.setTextColor(Color.parseColor("#58A6FF"))
-                tvShizukuHelp.text = "Tap Grant Access so HyperLaunch can use UID 2000 optimization engine."
+                tvShizukuHelp.text = "Tap Grant Access to enable UID 2000 engine."
                 btnShizukuAction.text = "Grant Access"
                 btnUnlockOverlay.isEnabled = false
             }
             ShizukuStatus.CONNECTING -> {
-                tvShizukuState.text = "Shizuku: Starting UID 2000 Service..."
+                tvShizukuState.text = "Shizuku: Connecting..."
                 tvShizukuState.setTextColor(Color.parseColor("#58A6FF"))
                 tvShizukuHelp.text = "Binding privileged AIDL UserService..."
                 btnShizukuAction.text = "Reconnect"
@@ -147,7 +223,7 @@ class MainActivity : AppCompatActivity() {
             ShizukuStatus.READY -> {
                 tvShizukuState.text = "Shizuku: CONNECTED (UID ${ShizukuBridge.getUid()})"
                 tvShizukuState.setTextColor(Color.parseColor("#3FB950"))
-                tvShizukuHelp.text = "Privileged shell bridge active. Tap Deep Audit or Unlock Go Overlay."
+                tvShizukuHelp.text = "Zero-Swap Engine & Bloat Quarantine unlocked."
                 btnShizukuAction.text = "Rebind"
                 btnUnlockOverlay.isEnabled = true
             }
@@ -157,16 +233,12 @@ class MainActivity : AppCompatActivity() {
     private fun handleShizukuButton() {
         when (ShizukuBridge.getStatus(this)) {
             ShizukuStatus.NOT_INSTALLED -> {
-                val url = "https://github.com/RikkaApps/Shizuku/releases"
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/RikkaApps/Shizuku/releases")))
             }
             ShizukuStatus.NOT_RUNNING -> {
-                val launch = packageManager.getLaunchIntentForPackage(ShizukuBridge.SHIZUKU_PKG)
-                if (launch != null) startActivity(launch)
+                packageManager.getLaunchIntentForPackage(ShizukuBridge.SHIZUKU_PKG)?.let { startActivity(it) }
             }
-            ShizukuStatus.PERMISSION_REQUIRED -> {
-                ShizukuBridge.requestPermission()
-            }
+            ShizukuStatus.PERMISSION_REQUIRED -> ShizukuBridge.requestPermission()
             ShizukuStatus.CONNECTING, ShizukuStatus.READY -> {
                 ShizukuBridge.ensureServiceBound()
                 updateShizukuUi()
@@ -176,28 +248,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun unlockAndroidGoOverlay() {
-        if (!ShizukuBridge.isReady()) {
-            Toast.makeText(this, "Connect Shizuku first", Toast.LENGTH_SHORT).show()
-            return
-        }
+        if (!ShizukuBridge.isReady()) return
         Thread {
-            val out = ShizukuBridge.runCommand(
-                "appops set ${packageName} SYSTEM_ALERT_WINDOW allow"
-            )
+            val out = ShizukuBridge.runCommand("appops set $packageName SYSTEM_ALERT_WINDOW allow")
             val allowed = Settings.canDrawOverlays(applicationContext)
             runOnUiThread {
-                Toast.makeText(
-                    this,
-                    if (allowed) "Android Go Overlay UNLOCKED!" else "Result: $out",
-                    Toast.LENGTH_LONG
-                ).show()
+                Toast.makeText(this, if (allowed) "Go Overlay UNLOCKED!" else "Result: $out", Toast.LENGTH_SHORT).show()
                 runScan()
             }
         }.start()
     }
 
     private fun runScan() {
-        tvHealthBadge.text = "Running Phase 2 Audit..."
+        tvHealthBadge.text = "Running Phase 3 Audit..."
         tvHealthBadge.setTextColor(Color.parseColor("#58A6FF"))
 
         val pkg = selectedPkg
@@ -211,6 +274,13 @@ class MainActivity : AppCompatActivity() {
                 )
                 tvHealthDetail.text = result.summary
                 tvReport.text = result.fullReport
+
+                if (result.memFusionActive) {
+                    cardMemFusion.visibility = View.VISIBLE
+                    tvMemFusionWarn.text = "MemFusion Active (${result.memFusionMb} MB eMMC Swapfile!)"
+                } else {
+                    cardMemFusion.visibility = View.GONE
+                }
             }
         }.start()
     }
