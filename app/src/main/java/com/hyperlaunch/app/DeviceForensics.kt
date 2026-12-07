@@ -128,10 +128,16 @@ object DeviceForensics {
         val overlayAllowed = Settings.canDrawOverlays(context)
 
         val privThermals = if (shizukuReady) {
-         ShizukuBridge.runCommand(
-             "grep -H . /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp 2>/dev/null | head -n 16"
-         )
-     } else null
+            ShizukuBridge.runCommand(
+                "grep -H . /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp 2>/dev/null | head -n 16"
+            )
+        } else null
+
+        val privProps = if (shizukuReady) {
+            ShizukuBridge.runCommand(
+                "getprop | grep -iE 'zram|swap|memfusion|ram|hwui|lmk|freezer' | head -n 25"
+            )
+        } else null
 
         val freezerState = if (shizukuReady) {
             ShizukuBridge.runCommand("settings get global cached_apps_freezer")
