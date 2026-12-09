@@ -14,7 +14,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="HyperLaunch • Phase 3"
+            android:text="HyperLaunch • Phase 4"
             android:textColor="#58A6FF"
             android:textSize="22sp"
             android:textStyle="bold" />
@@ -23,9 +23,9 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Zero-Swap Quarantine &amp; HiOS Bloat Freezer"
+            android:text="ART Native Compiler + PowerVR GPU Scaler + Auto-Restore"
             android:textColor="#8B949E"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
         <!-- Shizuku Card -->
         <LinearLayout
@@ -75,7 +75,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
-                    android:text="Go Overlay" />
+                    android:text="Grant Overlay/Stats" />
             </LinearLayout>
         </LinearLayout>
 
@@ -99,24 +99,16 @@
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:text="Tecno MemFusion uses slow eMMC storage as swap. Test Phase 3 now, then try turning MemFusion OFF in Settings -> Special Function / My Phone -> RAM for even smoother performance."
-                android:textColor="#E6EDF3"
-                android:textSize="11sp" />
-
             <Button
                 android:id="@+id/btnOpenSettings"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Open Phone Settings" />
+                android:text="Open Settings" />
         </LinearLayout>
 
-        <!-- System & HiOS Bloat Controls -->
+        <!-- System & Bloat Controls -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -169,7 +161,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="6dp"
                     android:layout_weight="1"
-                    android:text="Freeze 10 Bloat" />
+                    android:text="Freeze 12 Bloat" />
 
                 <Button
                     android:id="@+id/btnRestoreBloat"
@@ -182,7 +174,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Target Launch Card -->
+        <!-- Target Launch + ART + GPU Scaler -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -194,7 +186,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="TARGET APP / GAME LAUNCHER"
+                android:text="TARGET APP / GAME &amp; TURBO LAUNCH"
                 android:textColor="#8B949E"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -206,13 +198,62 @@
                 android:layout_marginTop="6dp"
                 android:background="#0D1117" />
 
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="POWERVR GPU RENDER SCALE"
+                android:textColor="#8B949E"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <Spinner
+                android:id="@+id/spScalePreset"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="4dp"
+                android:background="#0D1117" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnCompileSpeed"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:text="Compile Native" />
+
+                <Button
+                    android:id="@+id/btnCompileProfile"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="Speed-Profile" />
+            </LinearLayout>
+
+            <CheckBox
+                android:id="@+id/cbAutoRestore"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:checked="true"
+                android:text="Auto-Restore display &amp; apps when exiting target"
+                android:textColor="#E6EDF3"
+                android:textSize="12sp" />
+
             <CheckBox
                 android:id="@+id/cbDeepSuspend"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:checked="true"
-                android:text="Deep-Suspend background RAM hogs (tap Restore Session after)"
+                android:checked="false"
+                android:text="Deep-Suspend user background hogs (safe whitelist)"
                 android:textColor="#E6EDF3"
                 android:textSize="12sp" />
 
@@ -221,15 +262,32 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Quarantine RAM &amp; Launch Target" />
+                android:text="HYPERLAUNCH TARGET NOW" />
 
-            <Button
-                android:id="@+id/btnRestoreSession"
-                style="?attr/materialButtonOutlinedStyle"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Restore Session Apps" />
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnRestoreSession"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:text="Reset Display &amp; Apps" />
+
+                <Button
+                    android:id="@+id/btnBenchmark"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="FPS Benchmark" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Action Status Card -->
