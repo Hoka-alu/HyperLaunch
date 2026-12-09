@@ -1,6 +1,7 @@
 package com.hyperlaunch.app
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.provider.Settings
 import kotlin.math.roundToInt
@@ -20,8 +21,11 @@ object QuarantineEngine {
 
     private val SAFE_PKG_REGEX = Regex("^[a-zA-Z0-9._]+$")
 
-    private val EXACT_PROTECTED = setOf(
+    // Never touch core Android, network, Gmail, browsers/WebView, calls, messaging, or camera
+    private val NEVER_TOUCH = setOf(
         "android",
+        "system",
+        "system_server",
         "com.android.systemui",
         "com.android.settings",
         "com.android.phone",
@@ -33,6 +37,10 @@ object QuarantineEngine {
         "com.android.permissioncontroller",
         "com.android.packageinstaller",
         "com.android.networkstack",
+        "com.android.chrome",
+        "com.google.android.webview",
+        "com.google.android.trichromelibrary",
+        "com.google.android.gm",
         "com.google.android.gms",
         "com.google.android.gsf",
         "com.termux",
@@ -44,13 +52,23 @@ object QuarantineEngine {
         ShizukuBridge.SHIZUKU_PKG
     )
 
-    private val PREFIX_PROTECTED = listOf(
-        "com.android.providers.",
-        "com.android.server.",
-        "com.google.android.ext.",
-        "com.transsion.hilauncher",
-        "com.android.launcher"
+    // Verified safe preinstalled media/store apps that can be stopped/trimmed without hurting OS or network
+    private val SAFE_PREINSTALLED_TRIMS = setOf(
+        "com.google.android.youtube",
+        "com.google.android.tts",
+        "com.google.android.apps.nbu.files",
+        "com.android.vending",
+        "com.google.android.apps.photos",
+        "com.google.android.apps.maps"
     )
+
+    fun grantSelfPermissions(context: Context) {
+        if (!ShizukuBridge.isReady()) return
+        val pkg = context.packageName
+        ShizukuBridge.runCommand(
+            "appops set $pkg SYSTEM_ALERT_WINDOW allow; appops set $pkg GET_USAGE_STATS allow"
+        )
+    }
 
     fun applySystemZeroSwapTune(context: Context): QuarantineReport {
         if (!ShizukuBridge.isReady()) return QuarantineReport(false, "Shizuku Not Connected", "Connect Shizuku first.")
@@ -96,7 +114,7 @@ object QuarantineEngine {
 
         val pm = context.packageManager
         val targets = DeviceForensics.TRANSSION_BLOAT.filter { pkg ->
-            SAFE_PKG_REGEX.matches(pkg) && isInstalled(pm, pkg)
+            SAFE_PKG_REGEX.matches(pkg) && getAppInfoSafe(pm, pkg) != null
         }
         if (targets.isEmpty()) {
             return QuarantineReport(true, "No Bloat Found", "No Transsion/Meta bloat packages present.")
@@ -112,7 +130,7 @@ object QuarantineEngine {
                 appendLine("am force-stop $pkg 2>/dev/null")
             }
         }
-        val out = ShizukuBridge.runCommand(script) ?: ""
+        ShizukuBridge.runCommand(script)
         QuarantineStore.setBloatSuspended(context, targets.toSet())
         val after = DeviceForensics.readQuickSnapshot(context)
         val delta = after.availMb - before.availMb
@@ -121,7 +139,7 @@ object QuarantineEngine {
             ok = true,
             title = "Quarantined ${targets.size} Bloat Services",
             details = "Free RAM: ${before.availMb} MB -> ${after.availMb} MB (${if (delta >= 0) "+$delta" else "$delta"} MB)\n" +
-                "Suspended & restricted:\n${targets.joinToString("\n")}\n${out.take(300)}".trim()
+                targets.joinToString("\n")
         )
     }
 
@@ -130,7 +148,7 @@ object QuarantineEngine {
 
         val saved = QuarantineStore.getBloatSuspended(context)
         val targets = (saved + DeviceForensics.TRANSSION_BLOAT).filter {
-            SAFE_PKG_REGEX.matches(it) && isInstalled(context.packageManager, it)
+            SAFE_PKG_REGEX.matches(it) && getAppInfoSafe(context.packageManager, it) != null
         }
         val script = buildString {
             for (pkg in targets) {
@@ -151,7 +169,7 @@ object QuarantineEngine {
 
     fun findActiveRamHogs(context: Context, targetPkg: String?): List<RunningHog> {
         val raw = ShizukuBridge.runCommand(
-            "dumpsys meminfo | sed -n '/Total PSS by process:/,/Total PSS by OOM adjustment:/p' | head -n 40"
+            "dumpsys meminfo | sed -n '/Total PSS by process:/,/Total PSS by OOM adjustment:/p' | head -n 45"
         ) ?: return emptyList()
 
         val pm = context.packageManager
@@ -162,11 +180,19 @@ object QuarantineEngine {
         for (line in raw.lines()) {
             val m = regex.find(line) ?: continue
             val kb = m.groupValues[1].replace(",", "").toIntOrNull() ?: continue
-            val proc = m.groupValues[2]
-            val basePkg = proc.substringBefore(':')
+            val basePkg = m.groupValues[2].substringBefore(':')
+            if (!basePkg.contains('.')) continue
             if (!SAFE_PKG_REGEX.matches(basePkg)) continue
-            if (isProtected(context, basePkg, targetPkg, imePkg)) continue
-            if (!isInstalled(pm, basePkg)) continue
+            if (basePkg == context.packageName || basePkg == targetPkg || basePkg == imePkg) continue
+            if (basePkg in NEVER_TOUCH) continue
+
+            val appInfo = getAppInfoSafe(pm, basePkg) ?: continue
+            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+
+            // Strictly allow ONLY user-installed apps OR explicitly safe preinstalled media/store apps
+            if (isSystem && basePkg !in SAFE_PREINSTALLED_TRIMS) continue
+
             totals[basePkg] = (totals[basePkg] ?: 0) + (kb / 1024.0).roundToInt()
         }
 
@@ -190,7 +216,6 @@ object QuarantineEngine {
         val newlySuspended = QuarantineStore.getSessionSuspended(context).toMutableSet()
 
         val script = buildString {
-            // Shrink HiLauncher cached icons safely without killing launcher
             appendLine("am send-trim-memory com.transsion.hilauncher.upgrade COMPLETE 2>/dev/null")
             appendLine("am send-trim-memory com.transsion.hilauncher COMPLETE 2>/dev/null")
 
@@ -207,7 +232,6 @@ object QuarantineEngine {
             }
 
             appendLine("pm trim-caches 4096M 2>/dev/null")
-            // Ensure target app itself is active and unrestricted
             if (SAFE_PKG_REGEX.matches(targetPkg)) {
                 appendLine("pm unsuspend --user 0 $targetPkg 2>/dev/null")
                 appendLine("am set-standby-bucket $targetPkg active 2>/dev/null")
@@ -223,7 +247,7 @@ object QuarantineEngine {
         val swapDelta = before.swapUsedMb - after.swapUsedMb
 
         val hogSummary = if (hogs.isEmpty()) {
-            "No extra background RAM hogs running."
+            "No unsafe/extra hogs active."
         } else {
             hogs.joinToString("\n") { "- ${it.packageName} (~${it.pssMb} MB)" }
         }
@@ -231,9 +255,8 @@ object QuarantineEngine {
         return QuarantineReport(
             ok = true,
             title = "Free RAM: ${before.availMb} -> ${after.availMb} MB (${if (freedMb >= 0) "+$freedMb" else "$freedMb"} MB)",
-            details = "Swap Used: ${before.swapUsedMb} -> ${after.swapUsedMb} MB (freed $swapDelta MB)\n" +
-                "Mode: ${if (deepSuspendHogs) "Deep-Suspend + Force-Stop" else "Force-Stop + Background Restrict"}\n" +
-                "Quarantined (${hogs.size}):\n$hogSummary"
+            details = "Swap: ${before.swapUsedMb} -> ${after.swapUsedMb} MB (freed $swapDelta MB)\n" +
+                "Quarantined (${hogs.size} safe targets):\n$hogSummary"
         )
     }
 
@@ -245,14 +268,12 @@ object QuarantineEngine {
         val all = (suspended + restricted).filter { SAFE_PKG_REGEX.matches(it) }
 
         if (all.isEmpty()) {
-            return QuarantineReport(true, "Nothing to Restore", "No session-quarantined apps recorded.")
+            return QuarantineReport(true, "Session Clean", "No session apps needed restoring.")
         }
 
         val script = buildString {
             for (pkg in all) {
-                if (pkg in suspended) {
-                    appendLine("pm unsuspend --user 0 $pkg 2>/dev/null")
-                }
+                if (pkg in suspended) appendLine("pm unsuspend --user 0 $pkg 2>/dev/null")
                 appendLine("cmd appops reset --user 0 $pkg 2>/dev/null")
                 appendLine("am set-standby-bucket $pkg active 2>/dev/null")
             }
@@ -263,20 +284,9 @@ object QuarantineEngine {
 
         return QuarantineReport(
             ok = true,
-            title = "Session Restored (${all.size} Apps)",
-            details = "Unsuspended and reset background permissions for:\n${all.joinToString("\n")}"
+            title = "Restored ${all.size} Session Apps",
+            details = all.joinToString("\n")
         )
-    }
-
-    private fun isProtected(
-        context: Context,
-        pkg: String,
-        targetPkg: String?,
-        imePkg: String?
-    ): Boolean {
-        if (pkg == context.packageName || pkg == targetPkg || pkg == imePkg) return true
-        if (pkg in EXACT_PROTECTED) return true
-        return PREFIX_PROTECTED.any { pkg.startsWith(it) }
     }
 
     private fun getCurrentImePackage(context: Context): String? = try {
@@ -286,11 +296,10 @@ object QuarantineEngine {
         null
     }
 
-    private fun isInstalled(pm: PackageManager, pkg: String): Boolean = try {
+    private fun getAppInfoSafe(pm: PackageManager, pkg: String): ApplicationInfo? = try {
         @Suppress("DEPRECATION")
         pm.getApplicationInfo(pkg, 0)
-        true
     } catch (_: Throwable) {
-        false
+        null
     }
 }
