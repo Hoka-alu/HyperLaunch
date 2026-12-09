@@ -9,6 +9,8 @@ object QuarantineStore {
     private const val KEY_SESSION = "session_suspended"
     private const val KEY_RESTRICTED = "session_restricted"
     private const val KEY_SYS_TUNE = "system_tune_enabled"
+    private const val KEY_DISPLAY_SCALED = "display_scaled_active"
+    private const val KEY_ACTIVE_TARGET = "active_target_pkg"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -39,5 +41,19 @@ object QuarantineStore {
 
     fun setSystemTuneEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_SYS_TUNE, enabled).apply()
+    }
+
+    fun isDisplayScaled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_DISPLAY_SCALED, false)
+
+    fun setDisplayScaled(context: Context, scaled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DISPLAY_SCALED, scaled).apply()
+    }
+
+    fun getActiveTargetPkg(context: Context): String? =
+        prefs(context).getString(KEY_ACTIVE_TARGET, null)
+
+    fun setActiveTargetPkg(context: Context, pkg: String?) {
+        prefs(context).edit().putString(KEY_ACTIVE_TARGET, pkg).apply()
     }
 }
