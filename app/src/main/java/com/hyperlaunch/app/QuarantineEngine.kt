@@ -77,17 +77,22 @@ object QuarantineEngine {
             "settings put global cached_apps_freezer enabled",
             "device_config set_sync_disabled_for_tests persistent",
             "device_config put activity_manager_native_boot use_freezer true",
+            "device_config put activity_manager max_phantom_processes 2147483647",
             "settings put global settings_enable_monitor_phantom_procs false",
             "pm trim-caches 4096M"
         )
-        val out = ShizukuBridge.runCommand(cmds.joinToString("; ")) ?: "null"
-        val verify = ShizukuBridge.runCommand("settings get global cached_apps_freezer") ?: "?"
+        ShizukuBridge.runCommand(cmds.joinToString("; "), 20)
+        val verify = ShizukuBridge.runCommand(
+            "echo global=$(settings get global cached_apps_freezer); " +
+                "dumpsys activity settings | grep -iE 'use_freezer|max_phantom_processes' | head -n 4; " +
+                "ls -d /sys/fs/cgroup/uid_0/cgroup.freeze /dev/freezer 2>/dev/null || echo no_kernel_freezer_node"
+        ) ?: "?"
         QuarantineStore.setSystemTuneEnabled(context, verify.contains("enabled"))
 
         return QuarantineReport(
             ok = true,
             title = "AOSP Freezer & Cache Tune Applied",
-            details = "cached_apps_freezer=$verify\nPhantom proc kill disabled + 4GB cache trim.\nOutput: ${out.ifBlank { "OK" }}"
+            details = "4GB caches trimmed + phantom limit raised.\nKernel probe:\n$verify"
         )
     }
 
@@ -97,6 +102,7 @@ object QuarantineEngine {
         val cmds = listOf(
             "settings put global cached_apps_freezer device_default",
             "device_config set_sync_disabled_for_tests none",
+            "device_config delete activity_manager max_phantom_processes",
             "settings delete global settings_enable_monitor_phantom_procs"
         )
         ShizukuBridge.runCommand(cmds.joinToString("; "))
@@ -130,7 +136,7 @@ object QuarantineEngine {
                 appendLine("am force-stop $pkg 2>/dev/null")
             }
         }
-        ShizukuBridge.runCommand(script)
+        ShizukuBridge.runCommand(script, 25)
         QuarantineStore.setBloatSuspended(context, targets.toSet())
         val after = DeviceForensics.readQuickSnapshot(context)
         val delta = after.availMb - before.availMb
@@ -157,7 +163,7 @@ object QuarantineEngine {
                 appendLine("am set-standby-bucket $pkg active 2>/dev/null")
             }
         }
-        ShizukuBridge.runCommand(script)
+        ShizukuBridge.runCommand(script, 25)
         QuarantineStore.setBloatSuspended(context, emptySet())
 
         return QuarantineReport(
@@ -216,6 +222,7 @@ object QuarantineEngine {
 
         val script = buildString {
             appendLine("am send-trim-memory com.transsion.hilauncher.upgrade COMPLETE 2>/dev/null")
+            appendLine("am send-trim-memory com.transsion.hilauncher.upgrade:personalizedService COMPLETE 2>/dev/null")
             appendLine("am send-trim-memory com.transsion.hilauncher COMPLETE 2>/dev/null")
 
             for (hog in hogs) {
@@ -237,7 +244,7 @@ object QuarantineEngine {
             }
         }
 
-        ShizukuBridge.runCommand(script)
+        ShizukuBridge.runCommand(script, 25)
         QuarantineStore.setSessionRestricted(context, newlyRestricted)
         QuarantineStore.setSessionSuspended(context, newlySuspended)
 
@@ -277,7 +284,7 @@ object QuarantineEngine {
                 appendLine("am set-standby-bucket $pkg active 2>/dev/null")
             }
         }
-        ShizukuBridge.runCommand(script)
+        ShizukuBridge.runCommand(script, 25)
         QuarantineStore.setSessionSuspended(context, emptySet())
         QuarantineStore.setSessionRestricted(context, emptySet())
 
