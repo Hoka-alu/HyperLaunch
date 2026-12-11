@@ -102,7 +102,8 @@ class AdbPairReceiver : BroadcastReceiver() {
             ?.trim()
             .orEmpty()
 
-        val tokens = raw.split(Regex("[\\s,:/]+")).filter { it.isNotBlank() }
+        val cleaned = raw.replace(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+:"), " ")
+        val tokens = cleaned.split(Regex("[\\s,:/]+")).filter { it.isNotBlank() }
         if (tokens.size < 2) {
             updateStatusNotification(
                 context,
