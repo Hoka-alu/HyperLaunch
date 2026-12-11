@@ -25,7 +25,10 @@ object ShizukuBridge {
     private var shellService: IShellService? = null
 
     @Volatile
-    private var isBinding = false
+    private var cachedUid: Int = 2000
+
+    @Volatile
+    private var bindingStartedAtMs: Long = 0L
 
     @Volatile
     private var listenersRegistered = false
@@ -43,15 +46,24 @@ object ShizukuBridge {
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            isBinding = false
+            bindingStartedAtMs = 0L
             if (service != null && service.pingBinder()) {
-                shellService = IShellService.Stub.asInterface(service)
+                val svc = IShellService.Stub.asInterface(service)
+                shellService = svc
+                Thread {
+                    try {
+                        cachedUid = svc.uid
+                    } catch (_: Throwable) {
+                    }
+                    notifyListeners()
+                }.start()
+            } else {
+                notifyListeners()
             }
-            notifyListeners()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            isBinding = false
+            bindingStartedAtMs = 0L
             shellService = null
             notifyListeners()
         }
@@ -63,7 +75,7 @@ object ShizukuBridge {
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
-        isBinding = false
+        bindingStartedAtMs = 0L
         shellService = null
         notifyListeners()
     }
@@ -95,7 +107,6 @@ object ShizukuBridge {
     }
 
     fun release() {
-        // Keep core Shizuku binder listeners alive for background SessionWatchdogService
         listeners.clear()
     }
 
@@ -161,11 +172,12 @@ object ShizukuBridge {
             if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return
             val existing = shellService
             if (existing != null && existing.asBinder().pingBinder()) return
-            if (isBinding) return
-            isBinding = true
+            val now = System.currentTimeMillis()
+            if (bindingStartedAtMs != 0L && now - bindingStartedAtMs < 4000L) return
+            bindingStartedAtMs = now
             Shizuku.bindUserService(userServiceArgs, serviceConnection)
         } catch (_: Throwable) {
-            isBinding = false
+            bindingStartedAtMs = 0L
         }
     }
 
@@ -195,17 +207,9 @@ object ShizukuBridge {
         }
     }
 
-    fun getUid(): Int {
-        return try {
-            shellService?.uid ?: -1
-        } catch (_: Throwable) {
-            -1
-        }
-    }
+    fun getUid(): Int = if (isReady()) cachedUid else -1
 
-    fun runCommand(command: String): String? {
-        return runCommand(command, 12)
-    }
+    fun runCommand(command: String): String? = runCommand(command, 12)
 
     fun runCommand(command: String, timeoutSec: Int): String? {
         val svc = shellService ?: return null
