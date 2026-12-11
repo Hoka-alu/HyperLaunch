@@ -22,6 +22,11 @@ class ShellUserService : IShellService.Stub() {
     }
 
     override fun runCommand(command: String): String {
+        return runCommandWithTimeout(command, 12)
+    }
+
+    override fun runCommandWithTimeout(command: String, timeoutSec: Int): String {
+        val safeTimeout = timeoutSec.coerceIn(2, 180)
         return try {
             val pb = ProcessBuilder("sh", "-c", command)
             pb.redirectErrorStream(true)
@@ -42,11 +47,11 @@ class ShellUserService : IShellService.Stub() {
             }
             readerThread.start()
 
-            val finished = proc.waitFor(12, TimeUnit.SECONDS)
+            val finished = proc.waitFor(safeTimeout.toLong(), TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroyForcibly()
                 readerThread.join(500)
-                "TIMEOUT (12s):\n${out.toString().trim()}"
+                "TIMEOUT (${safeTimeout}s):\n${out.toString().trim()}"
             } else {
                 readerThread.join(1000)
                 val code = proc.exitValue()
