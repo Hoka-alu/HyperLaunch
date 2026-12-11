@@ -23,6 +23,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -135,18 +136,39 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
         }
     }
 
+    private int readSysTlsPort() {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Method get = sp.getMethod("get", String.class, String.class);
+            String val = (String) get.invoke(null, "service.adb.tls.port", "-1");
+            int p = Integer.parseInt(val.trim());
+            return p > 0 ? p : -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
     private void ensureConnectedOrThrow(@NonNull Context context, @Nullable Integer devicePort, boolean afterPair) throws Exception {
         try {
             if (devicePort != null && devicePort > 0) {
                 connect("127.0.0.1", devicePort);
             } else {
-                autoConnect(context, 5000);
+                int sysPort = readSysTlsPort();
+                if (sysPort > 0) {
+                    try {
+                        connect("127.0.0.1", sysPort);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (!isConnected()) {
+                    autoConnect(context, 4500);
+                }
             }
             if (!isConnected()) {
                 throw new IllegalStateException("ADB socket not connected");
             }
         } catch (Throwable err) {
-            if (afterPair && devicePort == null) {
+            if (afterPair && (devicePort == null || devicePort <= 0)) {
                 throw new IllegalStateException(
                         "PAIRED OK! Open HyperLaunch, tap 1-Click Start & enter the 5-digit DevicePort.",
                         err
@@ -193,7 +215,16 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
         if (!hasSavedKeys(context)) return false;
         safeDisconnect();
         try {
-            autoConnect(context, 3000);
+            int sysPort = readSysTlsPort();
+            if (sysPort > 0) {
+                try {
+                    connect("127.0.0.1", sysPort);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!isConnected()) {
+                autoConnect(context, 3000);
+            }
             if (!isConnected()) return false;
             runShellScript(
                     "wm size reset; wm density reset; " +
