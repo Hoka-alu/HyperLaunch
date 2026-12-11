@@ -42,6 +42,7 @@ object QuarantineEngine {
         "com.google.android.gm",
         "com.google.android.gms",
         "com.google.android.gsf",
+        "com.google.android.ims",
         "com.termux",
         "com.termux.api",
         "com.whatsapp",
@@ -63,11 +64,21 @@ object QuarantineEngine {
     fun grantSelfPermissions(context: Context) {
         if (!ShizukuBridge.isReady()) return
         val pkg = context.packageName
-        ShizukuBridge.runCommand(
-            "appops set $pkg SYSTEM_ALERT_WINDOW allow; " +
-                "appops set $pkg GET_USAGE_STATS allow; " +
-                "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS 2>/dev/null"
-        )
+        val shizuku = ShizukuBridge.SHIZUKU_PKG
+        val cmd = buildString {
+            appendLine("settings put global adb_allowed_connection_time 0 2>/dev/null")
+            appendLine("appops set $pkg SYSTEM_ALERT_WINDOW allow 2>/dev/null")
+            appendLine("appops set $pkg GET_USAGE_STATS allow 2>/dev/null")
+            appendLine("pm grant $pkg android.permission.WRITE_SECURE_SETTINGS 2>/dev/null")
+            for (p in listOf(pkg, shizuku)) {
+                appendLine("dumpsys deviceidle whitelist +$p 2>/dev/null")
+                appendLine("appops set $p RUN_IN_BACKGROUND allow 2>/dev/null")
+                appendLine("appops set $p RUN_ANY_IN_BACKGROUND allow 2>/dev/null")
+                appendLine("appops set $p AUTO_START allow 2>/dev/null")
+                appendLine("am set-standby-bucket $p active 2>/dev/null")
+            }
+        }
+        ShizukuBridge.runCommand(cmd, 15)
     }
 
     fun applySystemZeroSwapTune(context: Context): QuarantineReport {
@@ -175,7 +186,7 @@ object QuarantineEngine {
 
     fun findActiveRamHogs(context: Context, targetPkg: String?): List<RunningHog> {
         val raw = ShizukuBridge.runCommand(
-            "dumpsys meminfo | sed -n '/Total PSS by process:/,/Total PSS by OOM adjustment:/p' | head -n 45"
+            "dumpsys meminfo 2>/dev/null | sed -n '/Total PSS by process:/,/Total PSS by OOM adjustment:/p' | head -n 45"
         ) ?: return emptyList()
 
         val pm = context.packageManager
@@ -193,10 +204,10 @@ object QuarantineEngine {
             if (basePkg in NEVER_TOUCH) continue
 
             val appInfo = getAppInfoSafe(pm, basePkg) ?: continue
-            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+            val isAnySystemApp = ((appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0) ||
+                ((appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0)
 
-            if (isSystem && basePkg !in SAFE_PREINSTALLED_TRIMS) continue
+            if (isAnySystemApp && basePkg !in SAFE_PREINSTALLED_TRIMS) continue
 
             totals[basePkg] = (totals[basePkg] ?: 0) + (kb / 1024.0).roundToInt()
         }
