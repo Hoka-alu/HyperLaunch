@@ -8,6 +8,7 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -37,7 +38,8 @@ class AdbPairReceiver : BroadcastReceiver() {
                 .setLabel("DevicePort PairPort Code (e.g. 41234 38911 123456)")
                 .build()
 
-            val action = Notification.Action.Builder(null, "ENTER CODES", replyPi)
+            val actionIcon = Icon.createWithResource(context, R.drawable.ic_launcher)
+            val action = Notification.Action.Builder(actionIcon, "ENTER CODES", replyPi)
                 .addRemoteInput(remoteInput)
                 .build()
 
@@ -136,7 +138,7 @@ class AdbPairReceiver : BroadcastReceiver() {
             try {
                 val mgr = LocalAdbManager.getInstance(appCtx)
                 val out = mgr.pairAndStartShizuku(appCtx, devPort, pairPort, code)
-                ShizukuBridge.ensureServiceBound()
+                ShizukuBridge.awaitReady(2000L)
                 Handler(Looper.getMainLooper()).post {
                     Toast.makeText(appCtx, "Shizuku Started! Tap notification.", Toast.LENGTH_LONG).show()
                 }
@@ -152,8 +154,8 @@ class AdbPairReceiver : BroadcastReceiver() {
                 }
                 updateStatusNotification(
                     appCtx,
-                    "ADB Pair Failed (Tap to Retry)",
-                    "$err — Make sure Wi-Fi is ON & pairing popup stayed open!"
+                    "ADB Pair Status (Tap to Open HyperLaunch)",
+                    err
                 )
             } finally {
                 pending.finish()
