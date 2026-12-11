@@ -1,0 +1,216 @@
+package com.hyperlaunch.app;
+
+import android.content.Context;
+import android.os.Build;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.cert.X509CertificateHolder;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.operator.ContentSigner;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.SecureRandom;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.Date;
+
+import io.github.muntashirakon.adb.AbsAdbConnectionManager;
+import io.github.muntashirakon.adb.AdbStream;
+
+public class LocalAdbManager extends AbsAdbConnectionManager {
+
+    private static LocalAdbManager instance;
+    private final PrivateKey privateKey;
+    private final Certificate certificate;
+
+    public static synchronized LocalAdbManager getInstance(@NonNull Context context) throws Exception {
+        if (instance == null) {
+            instance = new LocalAdbManager(context.getApplicationContext());
+        }
+        return instance;
+    }
+
+    public static boolean hasSavedKeys(@NonNull Context context) {
+        File dir = context.getApplicationContext().getFilesDir();
+        return new File(dir, "hl_adb.pk8").exists() && new File(dir, "hl_adb.crt").exists();
+    }
+
+    private LocalAdbManager(@NonNull Context context) throws Exception {
+        setApi(Build.VERSION.SDK_INT);
+        File dir = context.getFilesDir();
+        File pkFile = new File(dir, "hl_adb.pk8");
+        File certFile = new File(dir, "hl_adb.crt");
+
+        if (pkFile.exists() && certFile.exists()) {
+            byte[] pkBytes = readAll(pkFile);
+            byte[] certBytes = readAll(certFile);
+            KeyFactory kf = KeyFactory.getInstance("RSA");
+            privateKey = kf.generatePrivate(new PKCS8EncodedKeySpec(pkBytes));
+            CertificateFactory cf = CertificateFactory.getInstance("X.509");
+            certificate = cf.generateCertificate(new ByteArrayInputStream(certBytes));
+        } else {
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+            kpg.initialize(2048, new SecureRandom());
+            KeyPair kp = kpg.generateKeyPair();
+            privateKey = kp.getPrivate();
+
+            long now = System.currentTimeMillis();
+            Date notBefore = new Date(now - 86_400_000L);
+            Date notAfter = new Date(now + 10L * 365L * 86_400_000L);
+            X500Name dn = new X500Name("CN=HyperLaunch");
+            BigInteger serial = BigInteger.valueOf(now);
+
+            JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
+                    dn, serial, notBefore, notAfter, dn, kp.getPublic()
+            );
+            JcaX509ExtensionUtils extUtils = new JcaX509ExtensionUtils();
+            builder.addExtension(
+                    Extension.subjectKeyIdentifier,
+                    false,
+                    extUtils.createSubjectKeyIdentifier(kp.getPublic())
+            );
+
+            BouncyCastleProvider bc = new BouncyCastleProvider();
+            ContentSigner signer = new JcaContentSignerBuilder("SHA256withRSA")
+                    .setProvider(bc)
+                    .build(privateKey);
+            X509CertificateHolder holder = builder.build(signer);
+            certificate = new JcaX509CertificateConverter()
+                    .setProvider(bc)
+                    .getCertificate(holder);
+
+            writeAll(pkFile, privateKey.getEncoded());
+            writeAll(certFile, certificate.getEncoded());
+        }
+    }
+
+    @NonNull
+    @Override
+    protected PrivateKey getPrivateKey() {
+        return privateKey;
+    }
+
+    @NonNull
+    @Override
+    protected Certificate getCertificate() {
+        return certificate;
+    }
+
+    @NonNull
+    @Override
+    protected String getDeviceName() {
+        return "HyperLaunch";
+    }
+
+    public String pairAndStartShizuku(
+            @NonNull Context context,
+            @Nullable Integer devicePort,
+            int pairPort,
+            @NonNull String code
+    ) throws Exception {
+        boolean paired = pair("127.0.0.1", pairPort, code);
+        if (!paired) {
+            throw new IllegalStateException("Pairing returned false");
+        }
+        if (devicePort != null && devicePort > 0) {
+            connect("127.0.0.1", devicePort);
+        } else {
+            autoConnect(context, 5000);
+        }
+        return bootstrapPermissionsAndShizuku(context.getPackageName());
+    }
+
+    public String oneClickStartShizuku(
+            @NonNull Context context,
+            @Nullable Integer devicePort
+    ) throws Exception {
+        if (devicePort != null && devicePort > 0) {
+            connect("127.0.0.1", devicePort);
+        } else {
+            autoConnect(context, 5000);
+        }
+        return bootstrapPermissionsAndShizuku(context.getPackageName());
+    }
+
+    private String bootstrapPermissionsAndShizuku(@NonNull String ourPkg) throws Exception {
+        String script =
+                "pm grant " + ourPkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null\n" +
+                "appops set " + ourPkg + " SYSTEM_ALERT_WINDOW allow 2>/dev/null\n" +
+                "appops set " + ourPkg + " GET_USAGE_STATS allow 2>/dev/null\n" +
+                "APK=$(pm path moe.shizuku.privileged.api | tr -d '\\r' | sed 's/package://; s|/base.apk||')\n" +
+                "LIB=$(ls $APK/lib/*/libshizuku.so 2>/dev/null | head -n 1)\n" +
+                "if [ -n \"$LIB\" ]; then \"$LIB\"; else sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh; fi";
+        return runShellScript(script);
+    }
+
+    public String runShellScript(@NonNull String script) throws Exception {
+        AdbStream stream = openStream("shell:");
+        final StringBuilder out = new StringBuilder();
+        Thread reader = new Thread(() -> {
+            try {
+                InputStream is = stream.openInputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    if (out.length() < 16384) {
+                        out.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+        reader.start();
+
+        try {
+            OutputStream os = stream.openOutputStream();
+            os.write((script + "\nexit\n").getBytes(StandardCharsets.UTF_8));
+            os.flush();
+            reader.join(10_000L);
+        } finally {
+            try {
+                stream.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        return out.toString().trim();
+    }
+
+    private static byte[] readAll(File f) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+        }
+        return bos.toByteArray();
+    }
+
+    private static void writeAll(File f, byte[] data) throws Exception {
+        try (FileOutputStream fos = new FileOutputStream(f)) {
+            fos.write(data);
+        }
+    }
+}
