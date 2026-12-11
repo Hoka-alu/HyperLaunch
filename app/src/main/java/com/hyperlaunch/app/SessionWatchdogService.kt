@@ -1,6 +1,7 @@
 package com.hyperlaunch.app
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -72,14 +73,15 @@ class SessionWatchdogService : Service() {
                     sawTargetForeground = true
                     awayTicks = 0
                 } else if (sawTargetForeground && fg != null && !isSafeOverlayHelper(fg)) {
-                    awayTicks++
-                    if (awayTicks >= 3) {
+                    val isHomeOrSelf = fg.contains("launcher", ignoreCase = true) || fg == packageName
+                    awayTicks += if (isHomeOrSelf) 3 else 1
+                    if (awayTicks >= 6) {
                         performFullRestore("Exited $targetPkg -> Auto-Restored!")
                         return
                     }
                 }
             }
-            updatePillText()
+            updatePillTextFast()
             handler.postDelayed(this, 2500L)
         }
     }
@@ -124,10 +126,25 @@ class SessionWatchdogService : Service() {
         restoring = true
         handler.removeCallbacks(watchdogRunnable)
         Thread {
-            TurboOptimizer.resetDisplayAndCompositor(applicationContext)
-            QuarantineEngine.restoreSessionApps(applicationContext)
+            var restored = false
+            if (ShizukuBridge.awaitReady(2500L)) {
+                TurboOptimizer.resetDisplayAndCompositor(applicationContext)
+                QuarantineEngine.restoreSessionApps(applicationContext)
+                restored = true
+            } else {
+                try {
+                    val mgr = LocalAdbManager.getInstance(applicationContext)
+                    if (mgr.tryEmergencyDisplayReset(applicationContext)) {
+                        QuarantineStore.setDisplayScaled(applicationContext, false)
+                        QuarantineStore.setActiveTargetPkg(applicationContext, null)
+                        restored = true
+                    }
+                } catch (_: Throwable) {
+                }
+            }
             handler.post {
-                Toast.makeText(applicationContext, toastMsg, Toast.LENGTH_SHORT).show()
+                val msg = if (restored) toastMsg else "Open HyperLaunch to tap Reset Display!"
+                Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
                 removeFloatingPill()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -186,15 +203,18 @@ class SessionWatchdogService : Service() {
                     startY = params.y
                     touchX = ev.rawX
                     touchY = ev.rawY
-                    false
+                    true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (touchX - ev.rawX).toInt()
                     val dy = (ev.rawY - touchY).toInt()
-                    if (abs(dx) > 6 || abs(dy) > 6) {
+                    if (abs(dx) > 4 || abs(dy) > 4) {
                         params.x = startX + dx
                         params.y = startY + dy
-                        wm?.updateViewLayout(container, params)
+                        try {
+                            wm?.updateViewLayout(container, params)
+                        } catch (_: Throwable) {
+                        }
                     }
                     true
                 }
@@ -209,11 +229,14 @@ class SessionWatchdogService : Service() {
         }
     }
 
-    private fun updatePillText() {
+    private fun updatePillTextFast() {
         val pill = pillView ?: return
-        val snap = DeviceForensics.readQuickSnapshot(applicationContext)
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        val freeMb = (mi.availMem / (1024L * 1024L)).toInt()
         val tv = pill.findViewWithTag<TextView>("status") ?: return
-        tv.text = "HL $scaleLabel • ${snap.availMb}MB"
+        tv.text = "HL $scaleLabel • ${freeMb}MB"
     }
 
     private fun removeFloatingPill() {
