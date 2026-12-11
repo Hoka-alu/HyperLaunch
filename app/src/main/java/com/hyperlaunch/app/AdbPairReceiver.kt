@@ -63,7 +63,7 @@ class AdbPairReceiver : BroadcastReceiver() {
             nm.notify(NOTIF_ID, notif)
         }
 
-        private fun updateStatusNotification(context: Context, title: String, msg: String) {
+        fun updateStatusNotification(context: Context, title: String, msg: String) {
             ensureChannel(context)
             val openPi = PendingIntent.getActivity(
                 context,
@@ -131,35 +131,31 @@ class AdbPairReceiver : BroadcastReceiver() {
         }
 
         updateStatusNotification(context, "Connecting via TLS...", "Pairing & starting Shizuku...")
-        val pending = goAsync()
         val appCtx = context.applicationContext
 
-        Thread {
-            try {
-                val mgr = LocalAdbManager.getInstance(appCtx)
-                val out = mgr.pairAndStartShizuku(appCtx, devPort, pairPort, code)
-                ShizukuBridge.awaitReady(2000L)
-                Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(appCtx, "Shizuku Started! Tap notification.", Toast.LENGTH_LONG).show()
+        try {
+            SessionWatchdogService.startAdbPair(appCtx, devPort ?: -1, pairPort, code)
+        } catch (_: Throwable) {
+            val pending = goAsync()
+            Thread {
+                try {
+                    val mgr = LocalAdbManager.getInstance(appCtx)
+                    val out = mgr.pairAndStartShizuku(appCtx, devPort, pairPort, code)
+                    ShizukuBridge.awaitReady(1500L)
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(appCtx, "Shizuku Started!", Toast.LENGTH_LONG).show()
+                    }
+                    updateStatusNotification(
+                        appCtx,
+                        "Shizuku Started!",
+                        "Tap here to return to HyperLaunch. Output: ${out.take(120).ifBlank { "OK" }}"
+                    )
+                } catch (t: Throwable) {
+                    updateStatusNotification(appCtx, "ADB Pair Status", "${t.javaClass.simpleName}: ${t.message}")
+                } finally {
+                    pending.finish()
                 }
-                updateStatusNotification(
-                    appCtx,
-                    "Shizuku Started!",
-                    "Tap here to return to HyperLaunch. Output: ${out.take(120).ifBlank { "OK" }}"
-                )
-            } catch (t: Throwable) {
-                val err = "${t.javaClass.simpleName}: ${t.message}"
-                Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(appCtx, "ADB Pair Failed: $err", Toast.LENGTH_LONG).show()
-                }
-                updateStatusNotification(
-                    appCtx,
-                    "ADB Pair Status (Tap to Open HyperLaunch)",
-                    err
-                )
-            } finally {
-                pending.finish()
-            }
-        }.start()
+            }.start()
+        }
     }
 }
