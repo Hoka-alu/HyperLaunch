@@ -54,7 +54,9 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
 
     public static boolean hasSavedKeys(@NonNull Context context) {
         File dir = context.getApplicationContext().getFilesDir();
-        return new File(dir, "hl_adb.pk8").exists() && new File(dir, "hl_adb.crt").exists();
+        File pk = new File(dir, "hl_adb.pk8");
+        File cert = new File(dir, "hl_adb.crt");
+        return pk.exists() && pk.length() > 0 && cert.exists() && cert.length() > 0;
     }
 
     private LocalAdbManager(@NonNull Context context) throws Exception {
@@ -63,13 +65,25 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
         File pkFile = new File(dir, "hl_adb.pk8");
         File certFile = new File(dir, "hl_adb.crt");
 
-        if (pkFile.exists() && certFile.exists()) {
-            byte[] pkBytes = readAll(pkFile);
-            byte[] certBytes = readAll(certFile);
-            KeyFactory kf = KeyFactory.getInstance("RSA");
-            privateKey = kf.generatePrivate(new PKCS8EncodedKeySpec(pkBytes));
-            CertificateFactory cf = CertificateFactory.getInstance("X.509");
-            certificate = cf.generateCertificate(new ByteArrayInputStream(certBytes));
+        PrivateKey loadedPk = null;
+        Certificate loadedCert = null;
+        if (pkFile.exists() && pkFile.length() > 0 && certFile.exists() && certFile.length() > 0) {
+            try {
+                byte[] pkBytes = readAll(pkFile);
+                byte[] certBytes = readAll(certFile);
+                KeyFactory kf = KeyFactory.getInstance("RSA");
+                loadedPk = kf.generatePrivate(new PKCS8EncodedKeySpec(pkBytes));
+                CertificateFactory cf = CertificateFactory.getInstance("X.509");
+                loadedCert = cf.generateCertificate(new ByteArrayInputStream(certBytes));
+            } catch (Throwable ignored) {
+                pkFile.delete();
+                certFile.delete();
+            }
+        }
+
+        if (loadedPk != null && loadedCert != null) {
+            privateKey = loadedPk;
+            certificate = loadedCert;
         } else {
             KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
             kpg.initialize(2048, new SecureRandom());
@@ -148,12 +162,25 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
         }
     }
 
+    private int pollSysTlsPort(int maxChecks) {
+        for (int i = 0; i < maxChecks; i++) {
+            int p = readSysTlsPort();
+            if (p > 0) return p;
+            try {
+                Thread.sleep(400L);
+            } catch (Throwable ignored) {
+                break;
+            }
+        }
+        return -1;
+    }
+
     private void ensureConnectedOrThrow(@NonNull Context context, @Nullable Integer devicePort, boolean afterPair) throws Exception {
         try {
             if (devicePort != null && devicePort > 0) {
                 connect("127.0.0.1", devicePort);
             } else {
-                int sysPort = readSysTlsPort();
+                int sysPort = pollSysTlsPort(5);
                 if (sysPort > 0) {
                     try {
                         connect("127.0.0.1", sysPort);
@@ -243,14 +270,23 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
     }
 
     private String bootstrapPermissionsAndShizuku(@NonNull String ourPkg) throws Exception {
+        String shizukuPkg = ShizukuBridge.SHIZUKU_PKG;
         String script =
+                "settings put global adb_allowed_connection_time 0 2>/dev/null\n" +
                 "pm grant " + ourPkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null\n" +
                 "appops set " + ourPkg + " SYSTEM_ALERT_WINDOW allow 2>/dev/null\n" +
                 "appops set " + ourPkg + " GET_USAGE_STATS allow 2>/dev/null\n" +
-                "P=$(pm path moe.shizuku.privileged.api | head -n 1 | tr -d '\\r' | sed 's/package://')\n" +
+                "for p in " + ourPkg + " " + shizukuPkg + "; do\n" +
+                "  dumpsys deviceidle whitelist +$p 2>/dev/null\n" +
+                "  appops set $p RUN_IN_BACKGROUND allow 2>/dev/null\n" +
+                "  appops set $p RUN_ANY_IN_BACKGROUND allow 2>/dev/null\n" +
+                "  appops set $p AUTO_START allow 2>/dev/null\n" +
+                "  am set-standby-bucket $p active 2>/dev/null\n" +
+                "done\n" +
+                "P=$(pm path " + shizukuPkg + " | head -n 1 | tr -d '\\r' | sed 's/package://')\n" +
                 "APK=$(dirname \"$P\")\n" +
                 "LIB=$(ls \"$APK\"/lib/*/libshizuku.so 2>/dev/null | head -n 1)\n" +
-                "if [ -n \"$LIB\" ]; then \"$LIB\" </dev/null; else sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh </dev/null; fi\n" +
+                "if [ -n \"$LIB\" ]; then \"$LIB\" </dev/null; else sh /sdcard/Android/data/" + shizukuPkg + "/start.sh </dev/null; fi\n" +
                 "sleep 1\n" +
                 "pgrep -f shizuku_server || echo done";
         return runShellScript(script);
