@@ -14,6 +14,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -314,12 +315,13 @@ class SessionWatchdogService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val actionIcon = Icon.createWithResource(this, R.drawable.ic_launcher)
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("HyperLaunch Turbo Active")
             .setContentText(text)
             .setContentIntent(openPi)
-            .addAction(Notification.Action.Builder(null, "RESTORE DISPLAY & APPS", restorePi).build())
+            .addAction(Notification.Action.Builder(actionIcon, "RESTORE DISPLAY & APPS", restorePi).build())
             .setOngoing(true)
             .build()
     }
