@@ -150,13 +150,17 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
         }
     }
 
+    private static boolean inRange1to65535(int p) {
+        return p >= 1 && p <= 65535;
+    }
+
     private int readSysTlsPort() {
         try {
             Class<?> sp = Class.forName("android.os.SystemProperties");
             Method get = sp.getMethod("get", String.class, String.class);
             String val = (String) get.invoke(null, "service.adb.tls.port", "-1");
             int p = Integer.parseInt(val.trim());
-            return p > 0 ? p : -1;
+            return inRange1to65535(p) ? p : -1;
         } catch (Throwable ignored) {
             return -1;
         }
@@ -177,7 +181,7 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
 
     private void ensureConnectedOrThrow(@NonNull Context context, @Nullable Integer devicePort, boolean afterPair) throws Exception {
         try {
-            if (devicePort != null && devicePort > 0) {
+            if (devicePort != null && inRange1to65535(devicePort)) {
                 connect("127.0.0.1", devicePort);
             } else {
                 int sysPort = pollSysTlsPort(5);
@@ -195,7 +199,7 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
                 throw new IllegalStateException("ADB socket not connected");
             }
         } catch (Throwable err) {
-            if (afterPair && (devicePort == null || devicePort <= 0)) {
+            if (afterPair && (devicePort == null || !inRange1to65535(devicePort))) {
                 throw new IllegalStateException(
                         "PAIRED OK! Open HyperLaunch, tap 1-Click Start & enter the 5-digit DevicePort.",
                         err
@@ -212,6 +216,9 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
             int pairPort,
             @NonNull String code
     ) throws Exception {
+        if (!inRange1to65535(pairPort)) {
+            throw new IllegalArgumentException("Invalid pair port: " + pairPort);
+        }
         safeDisconnect();
         try {
             boolean paired = pair("127.0.0.1", pairPort, code);
@@ -284,6 +291,7 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
                 "  am set-standby-bucket $p active 2>/dev/null\n" +
                 "done\n" +
                 "P=$(pm path " + shizukuPkg + " | head -n 1 | tr -d '\\r' | sed 's/package://')\n" +
+                "if [ -z \"$P\" ]; then echo SHIZUKU_NOT_INSTALLED; exit 2; fi\n" +
                 "APK=$(dirname \"$P\")\n" +
                 "LIB=$(ls \"$APK\"/lib/*/libshizuku.so 2>/dev/null | head -n 1)\n" +
                 "if [ -n \"$LIB\" ]; then \"$LIB\" </dev/null; else sh /sdcard/Android/data/" + shizukuPkg + "/start.sh </dev/null; fi\n" +
