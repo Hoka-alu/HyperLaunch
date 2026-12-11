@@ -51,7 +51,7 @@ object TurboOptimizer {
             "settings put global transition_animation_scale 0.0",
             "settings put global animator_duration_scale 0.0",
             "settings put global disable_window_blurs 1",
-            "settings put secure accessibility_reduce_transparency 1"
+            "settings put global accessibility_reduce_transparency 1"
         )
 
         var appliedDesc = "Animations=0, Blurs=OFF"
@@ -89,7 +89,7 @@ object TurboOptimizer {
             "settings put global transition_animation_scale 1.0",
             "settings put global animator_duration_scale 1.0",
             "settings put global disable_window_blurs 0",
-            "settings put secure accessibility_reduce_transparency 0"
+            "settings put global accessibility_reduce_transparency 0"
         )
         ShizukuBridge.runCommand(cmds.joinToString("; "), 15)
         QuarantineStore.setDisplayScaled(context, false)
