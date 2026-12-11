@@ -10,21 +10,18 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
 
 class AdbPairReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_PAIR_REPLY = "com.hyperlaunch.app.ACTION_PAIR_REPLY"
-        private const val KEY_CODES = "adb_codes_input"
+        const val KEY_CODES = "adb_codes_input"
         private const val CHANNEL_ID = "hyperlaunch_adb_pair"
         private const val NOTIF_ID = 3001
 
         fun showPairingNotification(context: Context) {
             ensureChannel(context)
-            val replyIntent = Intent(context, AdbPairReceiver::class.java).apply {
+            val svcIntent = Intent(context, SessionWatchdogService::class.java).apply {
                 action = ACTION_PAIR_REPLY
             }
             val mutableFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -32,7 +29,7 @@ class AdbPairReceiver : BroadcastReceiver() {
             } else {
                 PendingIntent.FLAG_UPDATE_CURRENT
             }
-            val replyPi = PendingIntent.getBroadcast(context, 101, replyIntent, mutableFlags)
+            val replyPi = PendingIntent.getForegroundService(context, 101, svcIntent, mutableFlags)
 
             val remoteInput = RemoteInput.Builder(KEY_CODES)
                 .setLabel("DevicePort PairPort Code (e.g. 41234 38911 123456)")
@@ -95,68 +92,6 @@ class AdbPairReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != ACTION_PAIR_REPLY) return
-        val raw = RemoteInput.getResultsFromIntent(intent)
-            ?.getCharSequence(KEY_CODES)
-            ?.toString()
-            ?.trim()
-            .orEmpty()
-
-        val cleaned = raw.replace(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+:"), " ")
-        val tokens = cleaned.split(Regex("[\\s,:/]+")).filter { it.isNotBlank() }
-        if (tokens.size < 2) {
-            updateStatusNotification(
-                context,
-                "Invalid Format",
-                "Enter: DevicePort PairPort Code (e.g. 41234 38911 123456). Got: '$raw'"
-            )
-            return
-        }
-
-        val devPort: Int?
-        val pairPort: Int?
-        val code: String
-        if (tokens.size >= 3) {
-            devPort = tokens[0].toIntOrNull()
-            pairPort = tokens[1].toIntOrNull()
-            code = tokens[2]
-        } else {
-            devPort = null
-            pairPort = tokens[0].toIntOrNull()
-            code = tokens[1]
-        }
-
-        if (pairPort == null || code.length < 4) {
-            updateStatusNotification(context, "Invalid Port/Code", "Could not parse numbers from '$raw'")
-            return
-        }
-
-        updateStatusNotification(context, "Connecting via TLS...", "Pairing & starting Shizuku...")
-        val appCtx = context.applicationContext
-
-        try {
-            SessionWatchdogService.startAdbPair(appCtx, devPort ?: -1, pairPort, code)
-        } catch (_: Throwable) {
-            val pending = goAsync()
-            Thread {
-                try {
-                    val mgr = LocalAdbManager.getInstance(appCtx)
-                    val out = mgr.pairAndStartShizuku(appCtx, devPort, pairPort, code)
-                    ShizukuBridge.awaitReady(1500L)
-                    Handler(Looper.getMainLooper()).post {
-                        Toast.makeText(appCtx, "Shizuku Started!", Toast.LENGTH_LONG).show()
-                    }
-                    updateStatusNotification(
-                        appCtx,
-                        "Shizuku Started!",
-                        "Tap here to return to HyperLaunch. Output: ${out.take(120).ifBlank { "OK" }}"
-                    )
-                } catch (t: Throwable) {
-                    updateStatusNotification(appCtx, "ADB Pair Status", "${t.javaClass.simpleName}: ${t.message}")
-                } finally {
-                    pending.finish()
-                }
-            }.start()
-        }
+        // Replies route directly via PendingIntent.getForegroundService to SessionWatchdogService.
     }
 }
