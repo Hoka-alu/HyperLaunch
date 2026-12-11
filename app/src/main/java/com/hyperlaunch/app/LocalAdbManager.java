@@ -142,10 +142,17 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
             if (!paired) {
                 throw new IllegalStateException("Pairing returned false");
             }
-            if (devicePort != null && devicePort > 0) {
-                connect("127.0.0.1", devicePort);
-            } else {
-                autoConnect(context, 5000);
+            try {
+                if (devicePort != null && devicePort > 0) {
+                    connect("127.0.0.1", devicePort);
+                } else {
+                    autoConnect(context, 5000);
+                }
+            } catch (Throwable connectErr) {
+                if (devicePort == null) {
+                    throw new IllegalStateException("PAIRED OK! Open HyperLaunch, tap 1-Click Start & enter the 5-digit DevicePort.", connectErr);
+                }
+                throw connectErr;
             }
             return bootstrapPermissionsAndShizuku(context.getPackageName());
         } finally {
@@ -180,7 +187,8 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
                     "settings put global window_animation_scale 1.0; " +
                     "settings put global transition_animation_scale 1.0; " +
                     "settings put global animator_duration_scale 1.0; " +
-                    "settings put global disable_window_blurs 0"
+                    "settings put global disable_window_blurs 0; " +
+                    "settings put global accessibility_reduce_transparency 0"
             );
             return true;
         } catch (Throwable ignored) {
@@ -195,8 +203,9 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
                 "pm grant " + ourPkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null\n" +
                 "appops set " + ourPkg + " SYSTEM_ALERT_WINDOW allow 2>/dev/null\n" +
                 "appops set " + ourPkg + " GET_USAGE_STATS allow 2>/dev/null\n" +
-                "APK=$(pm path moe.shizuku.privileged.api | head -n 1 | tr -d '\\r' | sed 's/package://; s|/base.apk||')\n" +
-                "LIB=$(ls $APK/lib/*/libshizuku.so 2>/dev/null | head -n 1)\n" +
+                "P=$(pm path moe.shizuku.privileged.api | head -n 1 | tr -d '\\r' | sed 's/package://')\n" +
+                "APK=$(dirname \"$P\")\n" +
+                "LIB=$(ls \"$APK\"/lib/*/libshizuku.so 2>/dev/null | head -n 1)\n" +
                 "if [ -n \"$LIB\" ]; then \"$LIB\" </dev/null; else sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh </dev/null; fi\n" +
                 "sleep 1\n" +
                 "pgrep -f shizuku_server || echo done";
