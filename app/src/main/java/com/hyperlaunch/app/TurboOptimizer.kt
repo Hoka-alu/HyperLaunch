@@ -28,13 +28,19 @@ object TurboOptimizer {
         if (!SAFE_PKG.matches(pkg)) return QuarantineReport(false, "Invalid Package", pkg)
         val safeMode = if (mode == "speed") "speed" else "speed-profile"
 
-        val out = ShizukuBridge.runCommand("cmd package compile -m $safeMode -f $pkg") ?: ""
+        val out = ShizukuBridge.runCommand("cmd package compile -m $safeMode -f $pkg", 90) ?: ""
         val afterDex = getDexoptStatus(pkg)
+        val ok = !out.startsWith("TIMEOUT") && !out.startsWith("[exit=")
         return QuarantineReport(
-            ok = true,
-            title = "ART Compiled ($safeMode)",
+            ok = ok,
+            title = if (ok) "ART Compiled ($safeMode)" else "Compile Issue ($safeMode)",
             details = "Target: $pkg\nResult: ${out.ifBlank { "Success" }}\n\n$afterDex"
         )
+    }
+
+    fun isWmSizeOverridden(): Boolean {
+        if (!ShizukuBridge.isReady()) return false
+        return ShizukuBridge.runCommand("wm size")?.contains("Override size:") == true
     }
 
     fun applyDisplayAndCompositorBoost(context: Context, preset: ScalePreset): String {
@@ -69,7 +75,7 @@ object TurboOptimizer {
             appliedDesc = "${newW}x${newH} @ ${newDpi}dpi + Animations=0 + Blurs=OFF"
         }
 
-        ShizukuBridge.runCommand(cmds.joinToString("; "))
+        ShizukuBridge.runCommand(cmds.joinToString("; "), 15)
         return appliedDesc
     }
 
@@ -85,7 +91,7 @@ object TurboOptimizer {
             "settings put global disable_window_blurs 0",
             "settings put secure accessibility_reduce_transparency 0"
         )
-        ShizukuBridge.runCommand(cmds.joinToString("; "))
+        ShizukuBridge.runCommand(cmds.joinToString("; "), 15)
         QuarantineStore.setDisplayScaled(context, false)
         QuarantineStore.setActiveTargetPkg(context, null)
 
@@ -105,7 +111,7 @@ object TurboOptimizer {
     fun readGfxBenchmark(pkg: String): String {
         if (!ShizukuBridge.isReady() || !SAFE_PKG.matches(pkg)) return "Connect Shizuku first."
         val out = ShizukuBridge.runCommand(
-            "dumpsys gfxinfo $pkg | grep -E 'Total frames rendered:|Janky frames:|50th percentile:|90th percentile:|95th percentile:|99th percentile:' | head -n 12"
+            "dumpsys gfxinfo $pkg | grep -E 'Total frames rendered:|Janky frames:|50th percentile:|90th percentile:|95th percentile:|99th percentile:|Number Missed Vsync:|Number High input latency:|Number Slow UI thread:|Total GPU memory' | head -n 16"
         )
         return if (out.isNullOrBlank()) {
             "No frame data for $pkg yet. Open and scroll $pkg for 15s, then return and tap Benchmark."
