@@ -21,7 +21,6 @@ object QuarantineEngine {
 
     private val SAFE_PKG_REGEX = Regex("^[a-zA-Z0-9._]+$")
 
-    // Never touch core Android, network, Gmail, browsers/WebView, calls, messaging, or camera
     private val NEVER_TOUCH = setOf(
         "android",
         "system",
@@ -52,7 +51,6 @@ object QuarantineEngine {
         ShizukuBridge.SHIZUKU_PKG
     )
 
-    // Verified safe preinstalled media/store apps that can be stopped/trimmed without hurting OS or network
     private val SAFE_PREINSTALLED_TRIMS = setOf(
         "com.google.android.youtube",
         "com.google.android.tts",
@@ -66,7 +64,9 @@ object QuarantineEngine {
         if (!ShizukuBridge.isReady()) return
         val pkg = context.packageName
         ShizukuBridge.runCommand(
-            "appops set $pkg SYSTEM_ALERT_WINDOW allow; appops set $pkg GET_USAGE_STATS allow"
+            "appops set $pkg SYSTEM_ALERT_WINDOW allow; " +
+                "appops set $pkg GET_USAGE_STATS allow; " +
+                "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS 2>/dev/null"
         )
     }
 
@@ -190,7 +190,6 @@ object QuarantineEngine {
             val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
                 (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
 
-            // Strictly allow ONLY user-installed apps OR explicitly safe preinstalled media/store apps
             if (isSystem && basePkg !in SAFE_PREINSTALLED_TRIMS) continue
 
             totals[basePkg] = (totals[basePkg] ?: 0) + (kb / 1024.0).roundToInt()
