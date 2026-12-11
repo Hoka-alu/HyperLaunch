@@ -125,8 +125,35 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
 
     private void safeDisconnect() {
         try {
-            disconnect();
+            getClass().getMethod("disconnect").invoke(this);
+            return;
         } catch (Throwable ignored) {
+        }
+        try {
+            getClass().getMethod("close").invoke(this);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void ensureConnectedOrThrow(@NonNull Context context, @Nullable Integer devicePort, boolean afterPair) throws Exception {
+        try {
+            if (devicePort != null && devicePort > 0) {
+                connect("127.0.0.1", devicePort);
+            } else {
+                autoConnect(context, 5000);
+            }
+            if (!isConnected()) {
+                throw new IllegalStateException("ADB socket not connected");
+            }
+        } catch (Throwable err) {
+            if (afterPair && devicePort == null) {
+                throw new IllegalStateException(
+                        "PAIRED OK! Open HyperLaunch, tap 1-Click Start & enter the 5-digit DevicePort.",
+                        err
+                );
+            }
+            if (err instanceof Exception) throw (Exception) err;
+            throw new IllegalStateException(err);
         }
     }
 
@@ -142,18 +169,7 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
             if (!paired) {
                 throw new IllegalStateException("Pairing returned false");
             }
-            try {
-                if (devicePort != null && devicePort > 0) {
-                    connect("127.0.0.1", devicePort);
-                } else {
-                    autoConnect(context, 5000);
-                }
-            } catch (Throwable connectErr) {
-                if (devicePort == null) {
-                    throw new IllegalStateException("PAIRED OK! Open HyperLaunch, tap 1-Click Start & enter the 5-digit DevicePort.", connectErr);
-                }
-                throw connectErr;
-            }
+            ensureConnectedOrThrow(context, devicePort, true);
             return bootstrapPermissionsAndShizuku(context.getPackageName());
         } finally {
             safeDisconnect();
@@ -166,11 +182,7 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
     ) throws Exception {
         safeDisconnect();
         try {
-            if (devicePort != null && devicePort > 0) {
-                connect("127.0.0.1", devicePort);
-            } else {
-                autoConnect(context, 5000);
-            }
+            ensureConnectedOrThrow(context, devicePort, false);
             return bootstrapPermissionsAndShizuku(context.getPackageName());
         } finally {
             safeDisconnect();
@@ -182,6 +194,7 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
         safeDisconnect();
         try {
             autoConnect(context, 3000);
+            if (!isConnected()) return false;
             runShellScript(
                     "wm size reset; wm density reset; " +
                     "settings put global window_animation_scale 1.0; " +
@@ -213,6 +226,9 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
     }
 
     public String runShellScript(@NonNull String script) throws Exception {
+        if (!isConnected()) {
+            throw new IllegalStateException("ADB is not connected");
+        }
         AdbStream stream = openStream("shell:");
         final StringBuilder out = new StringBuilder();
         Thread reader = new Thread(() -> {
