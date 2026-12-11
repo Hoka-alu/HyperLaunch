@@ -314,6 +314,7 @@ class MainActivity : AppCompatActivity() {
         val deepSuspend = cbDeepSuspend.isChecked
         val autoRestore = cbAutoRestore.isChecked
         val scale = selectedScale
+        rescueDialogShown = false
         tvActionResult.text = "Preparing HyperLaunch for $target (${scale.label})..."
 
         Thread {
