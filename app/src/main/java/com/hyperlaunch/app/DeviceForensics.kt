@@ -141,15 +141,15 @@ object DeviceForensics {
         } else null
 
         val topRamHogs = if (shizukuReady) {
-            ShizukuBridge.runCommand("dumpsys meminfo | sed -n '/Total PSS by process:/,/Total PSS by OOM adjustment:/p' | head -n 16")
+            ShizukuBridge.runCommand("dumpsys meminfo 2>/dev/null | sed -n '/Total PSS by process:/,/Total PSS by OOM adjustment:/p' | head -n 16")
         } else null
 
         val targetAudit = if (shizukuReady && !targetPkg.isNullOrBlank()) {
             val dex = ShizukuBridge.runCommand(
-                "dumpsys package $targetPkg | sed -n '/Dexopt state:/,/Compiler stats:/p' | head -n 8"
+                "dumpsys package $targetPkg 2>/dev/null | sed -n '/Dexopt state:/,/Compiler stats:/p' | head -n 10"
             )
             val mem = ShizukuBridge.runCommand(
-                "dumpsys meminfo $targetPkg | grep -E 'TOTAL PSS|TOTAL:|Native Heap|Dalvik Heap|Views:|AppContexts:' | head -n 10"
+                "dumpsys meminfo $targetPkg 2>/dev/null | grep -E 'TOTAL PSS|TOTAL:|Native Heap|Dalvik Heap|Views:|AppContexts:' | head -n 10"
             )
             "Dexopt:\n${dex.orEmpty().ifBlank { "(not yet compiled)" }}\n\nMeminfo:\n${mem.orEmpty().ifBlank { "(not currently in RAM)" }}"
         } else null
@@ -171,7 +171,7 @@ object DeviceForensics {
         }.trim()
 
         val report = buildString {
-            appendLine("=== HYPERLAUNCH PHASE 3 REPORT ===")
+            appendLine("=== HYPERLAUNCH PHASE 4.5 REPORT ===")
             appendLine("Model: ${Build.MANUFACTURER} ${Build.MODEL} | Build: ${Build.DISPLAY}")
             appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | Go=${am.isLowRamDevice} | ABIs=${Build.SUPPORTED_ABIS.joinToString()}")
             appendLine("Board: $boardPlatform | Hardware: $hwName | Display: $display")
