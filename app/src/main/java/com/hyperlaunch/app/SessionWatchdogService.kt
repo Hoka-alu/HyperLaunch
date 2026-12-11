@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.view.Gravity
@@ -80,6 +81,7 @@ class SessionWatchdogService : Service() {
     private var targetPkg: String? = null
     private var scaleLabel: String = "Active"
     private var autoRestore: Boolean = true
+    private var hasActiveSession: Boolean = false
     private var sawTargetForeground = false
     private var lastKnownFg: String? = null
     private var awayTicks = 0
@@ -87,7 +89,13 @@ class SessionWatchdogService : Service() {
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
-            if (restoring) return
+            if (restoring || !hasActiveSession) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isInteractive) {
+                handler.postDelayed(this, 5000L)
+                return
+            }
+
             if (autoRestore && !targetPkg.isNullOrBlank() && hasUsageStatsPermission()) {
                 val polled = queryCurrentForegroundApp()
                 if (polled != null) {
@@ -135,6 +143,7 @@ class SessionWatchdogService : Service() {
         targetPkg = intent?.getStringExtra(EXTRA_TARGET_PKG) ?: QuarantineStore.getActiveTargetPkg(this)
         scaleLabel = intent?.getStringExtra(EXTRA_SCALE_LABEL) ?: "Turbo"
         autoRestore = intent?.getBooleanExtra(EXTRA_AUTO_RESTORE, true) ?: true
+        hasActiveSession = true
         sawTargetForeground = isSystemRestart && QuarantineStore.isDisplayScaled(this)
         lastKnownFg = null
         awayTicks = 0
@@ -152,6 +161,7 @@ class SessionWatchdogService : Service() {
     }
 
     override fun onDestroy() {
+        hasActiveSession = false
         handler.removeCallbacks(watchdogRunnable)
         removeFloatingPill()
         super.onDestroy()
@@ -184,7 +194,7 @@ class SessionWatchdogService : Service() {
                 )
             } finally {
                 handler.post {
-                    if (pillView == null) {
+                    if (!hasActiveSession) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     }
@@ -196,6 +206,7 @@ class SessionWatchdogService : Service() {
     private fun performFullRestore(toastMsg: String) {
         if (restoring) return
         restoring = true
+        hasActiveSession = false
         handler.removeCallbacks(watchdogRunnable)
         Thread {
             var restored = false
