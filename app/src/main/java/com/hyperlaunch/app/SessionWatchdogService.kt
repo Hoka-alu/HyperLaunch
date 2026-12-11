@@ -61,6 +61,7 @@ class SessionWatchdogService : Service() {
     private var scaleLabel: String = "Active"
     private var autoRestore: Boolean = true
     private var sawTargetForeground = false
+    private var lastKnownFg: String? = null
     private var awayTicks = 0
     private var restoring = false
 
@@ -68,7 +69,11 @@ class SessionWatchdogService : Service() {
         override fun run() {
             if (restoring) return
             if (autoRestore && !targetPkg.isNullOrBlank() && hasUsageStatsPermission()) {
-                val fg = queryCurrentForegroundApp()
+                val polled = queryCurrentForegroundApp()
+                if (polled != null) {
+                    lastKnownFg = polled
+                }
+                val fg = lastKnownFg
                 if (fg == targetPkg) {
                     sawTargetForeground = true
                     awayTicks = 0
@@ -100,6 +105,7 @@ class SessionWatchdogService : Service() {
         scaleLabel = intent?.getStringExtra(EXTRA_SCALE_LABEL) ?: "Turbo"
         autoRestore = intent?.getBooleanExtra(EXTRA_AUTO_RESTORE, true) ?: true
         sawTargetForeground = false
+        lastKnownFg = null
         awayTicks = 0
         restoring = false
 
@@ -263,7 +269,7 @@ class SessionWatchdogService : Service() {
         return try {
             val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
             val now = System.currentTimeMillis()
-            val events = usm.queryEvents(now - 10_000L, now)
+            val events = usm.queryEvents(now - 30_000L, now)
             val ev = UsageEvents.Event()
             var lastPkg: String? = null
             while (events.hasNextEvent()) {
