@@ -21,6 +21,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -47,9 +48,11 @@ class MainActivity : AppCompatActivity() {
     private var latestReport: String = ""
     private var lastActionLog: String = "none yet"
     private var rescueDialogShown = false
+    private val isScanning = AtomicBoolean(false)
 
     private val shizukuListener: () -> Unit = {
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
             updateShizukuUi()
             if (ShizukuBridge.isReady()) {
                 checkScaledDisplaySafety()
@@ -127,19 +130,18 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnRefresh).setOnClickListener { runScan() }
         findViewById<Button>(R.id.btnCopy).setOnClickListener {
             if (latestReport.isBlank()) {
-                Toast.makeText(this, "Wait for scan to finish", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, "Wait for scan to finish", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             val full = "$latestReport\n\n--- LAST ACTION ---\n$lastActionLog"
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("HyperLaunch Phase 4.5 Report", full))
-            Toast.makeText(this, "Phase 4.5 report copied!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, "Phase 4.5 report copied!", Toast.LENGTH_SHORT).show()
         }
 
         ShizukuBridge.init(shizukuListener)
         loadAppList()
         updateShizukuUi()
-        runScan()
     }
 
     override fun onResume() {
@@ -161,7 +163,7 @@ class MainActivity : AppCompatActivity() {
             val scaled = QuarantineStore.isDisplayScaled(applicationContext) || TurboOptimizer.isWmSizeOverridden()
             if (scaled) {
                 runOnUiThread {
-                    if (!isFinishing && !rescueDialogShown) {
+                    if (!isFinishing && !isDestroyed && !rescueDialogShown) {
                         rescueDialogShown = true
                         AlertDialog.Builder(this)
                             .setTitle("Scaled Display Detected")
@@ -185,13 +187,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun startBuiltInPairingFlow() {
         if (!ShizukuBridge.isShizukuInstalled(this)) {
-            Toast.makeText(this, "Install Shizuku APK first", Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, "Install Shizuku APK first", Toast.LENGTH_SHORT).show()
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/RikkaApps/Shizuku/releases")))
             return
         }
         AdbPairReceiver.showPairingNotification(this)
         Toast.makeText(
-            this,
+            applicationContext,
             "Notification ready! Turn on Wireless debugging -> Pair with code -> pull down notification!",
             Toast.LENGTH_LONG
         ).show()
@@ -204,7 +206,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startOneClickReconnect(manualPort: Int?) {
         if (!LocalAdbManager.hasSavedKeys(this)) {
-            Toast.makeText(this, "Pair once first using 'Pair & Start'!", Toast.LENGTH_LONG).show()
+            Toast.makeText(applicationContext, "Pair once first using 'Pair & Start'!", Toast.LENGTH_LONG).show()
             return
         }
         tvActionResult.text = "Enabling Wireless Debugging & starting Shizuku..."
@@ -219,21 +221,23 @@ class MainActivity : AppCompatActivity() {
                 val out = mgr.oneClickStartShizuku(applicationContext, manualPort)
                 ShizukuBridge.awaitReady(2500L)
                 runOnUiThread {
+                    Toast.makeText(applicationContext, "Shizuku Started!", Toast.LENGTH_SHORT).show()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     lastActionLog = "1-Click Shizuku Started!\n$out"
                     tvActionResult.text = lastActionLog
-                    Toast.makeText(this, "Shizuku Started!", Toast.LENGTH_SHORT).show()
                     updateShizukuUi()
                     runScan()
                 }
             } catch (t: Throwable) {
                 runOnUiThread {
                     val err = "${t.javaClass.simpleName}: ${t.message}"
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     lastActionLog = "Auto-connect failed: $err"
                     tvActionResult.text = lastActionLog
                     if (manualPort == null) {
                         promptForDevicePortOnly()
                     } else {
-                        Toast.makeText(this, "Failed on port $manualPort: $err", Toast.LENGTH_LONG).show()
+                        Toast.makeText(applicationContext, "Failed on port $manualPort: $err", Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -254,7 +258,7 @@ class MainActivity : AppCompatActivity() {
                 if (p != null && p > 0) {
                     startOneClickReconnect(p)
                 } else {
-                    Toast.makeText(this, "Invalid port", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(applicationContext, "Invalid port", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNeutralButton("Open Dev Options") { _, _ ->
@@ -285,17 +289,18 @@ class MainActivity : AppCompatActivity() {
     private fun compileTarget(mode: String) {
         val pkg = selectedPkg ?: return
         if (!ShizukuBridge.isReady()) {
-            Toast.makeText(this, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
             return
         }
         tvActionResult.text = "Compiling $pkg ($mode)... please wait 20-60s..."
-        Toast.makeText(this, "Compiling $pkg to native code (up to 60s)...", Toast.LENGTH_LONG).show()
+        Toast.makeText(applicationContext, "Compiling $pkg to native code (up to 60s)...", Toast.LENGTH_LONG).show()
         Thread {
             val res = TurboOptimizer.compileApp(pkg, mode)
             runOnUiThread {
+                Toast.makeText(applicationContext, res.title, Toast.LENGTH_LONG).show()
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 lastActionLog = "${res.title}\n${res.details}"
                 tvActionResult.text = lastActionLog
-                Toast.makeText(this, res.title, Toast.LENGTH_LONG).show()
                 runScan()
             }
         }.start()
@@ -304,11 +309,11 @@ class MainActivity : AppCompatActivity() {
     private fun hyperLaunchTarget() {
         val target = selectedPkg
         if (target.isNullOrBlank()) {
-            Toast.makeText(this, "Pick a target app first", Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, "Pick a target app first", Toast.LENGTH_SHORT).show()
             return
         }
         if (!ShizukuBridge.isReady()) {
-            Toast.makeText(this, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
             return
         }
         val deepSuspend = cbDeepSuspend.isChecked
@@ -326,8 +331,10 @@ class MainActivity : AppCompatActivity() {
 
             val launchIntent = packageManager.getLaunchIntentForPackage(target)
             runOnUiThread {
-                lastActionLog = "${qRes.title}\nDisplay: $scaleDesc\n${qRes.details}"
-                tvActionResult.text = lastActionLog
+                if (!isFinishing && !isDestroyed) {
+                    lastActionLog = "${qRes.title}\nDisplay: $scaleDesc\n${qRes.details}"
+                    tvActionResult.text = lastActionLog
+                }
                 if (launchIntent != null) {
                     SessionWatchdogService.startSession(
                         applicationContext,
@@ -338,7 +345,7 @@ class MainActivity : AppCompatActivity() {
                     launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(launchIntent)
                 } else {
-                    Toast.makeText(this, "Cannot launch $target", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(applicationContext, "Cannot launch $target", Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()
@@ -347,13 +354,14 @@ class MainActivity : AppCompatActivity() {
     private fun readTargetBenchmark() {
         val target = selectedPkg ?: return
         if (!ShizukuBridge.isReady()) {
-            Toast.makeText(this, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
             return
         }
         tvActionResult.text = "Reading gfxinfo framestats for $target..."
         Thread {
             val bench = TurboOptimizer.readGfxBenchmark(target)
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 lastActionLog = bench
                 tvActionResult.text = bench
             }
@@ -362,16 +370,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun runEngineAction(block: () -> QuarantineReport) {
         if (!ShizukuBridge.isReady()) {
-            Toast.makeText(this, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
             return
         }
         tvActionResult.text = "Running privileged operation..."
         Thread {
             val res = block()
             runOnUiThread {
+                Toast.makeText(applicationContext, res.title, Toast.LENGTH_LONG).show()
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 lastActionLog = "${res.title}\n${res.details}"
                 tvActionResult.text = lastActionLog
-                Toast.makeText(this, res.title, Toast.LENGTH_LONG).show()
                 runScan()
             }
         }.start()
@@ -381,6 +390,7 @@ class MainActivity : AppCompatActivity() {
         Thread {
             val loaded = DeviceForensics.scanLaunchableApps(applicationContext)
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 appList = loaded
                 val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, loaded)
                 adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
@@ -472,37 +482,43 @@ class MainActivity : AppCompatActivity() {
             val allowed = Settings.canDrawOverlays(applicationContext)
             runOnUiThread {
                 Toast.makeText(
-                    this,
+                    applicationContext,
                     if (allowed) "Overlay + UsageStats + SecureSettings UNLOCKED!" else "Granted; check overlay",
                     Toast.LENGTH_SHORT
                 ).show()
-                runScan()
+                if (!isFinishing && !isDestroyed) runScan()
             }
         }.start()
     }
 
     private fun runScan() {
+        if (!isScanning.compareAndSet(false, true)) return
         tvHealthBadge.text = "Running Phase 4.5 Audit..."
         tvHealthBadge.setTextColor(Color.parseColor("#58A6FF"))
 
         val pkg = selectedPkg
         Thread {
-            val result = DeviceForensics.collect(applicationContext, pkg)
-            runOnUiThread {
-                latestReport = result.fullReport
-                tvHealthBadge.text = result.badge
-                tvHealthBadge.setTextColor(
-                    Color.parseColor(if (result.isWarning) "#D29922" else "#3FB950")
-                )
-                tvHealthDetail.text = result.summary
-                tvReport.text = result.fullReport
+            try {
+                val result = DeviceForensics.collect(applicationContext, pkg)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    latestReport = result.fullReport
+                    tvHealthBadge.text = result.badge
+                    tvHealthBadge.setTextColor(
+                        Color.parseColor(if (result.isWarning) "#D29922" else "#3FB950")
+                    )
+                    tvHealthDetail.text = result.summary
+                    tvReport.text = result.fullReport
 
-                if (result.memFusionActive) {
-                    cardMemFusion.visibility = View.VISIBLE
-                    tvMemFusionWarn.text = "MemFusion Active (${result.memFusionMb} MB eMMC Swapfile!)"
-                } else {
-                    cardMemFusion.visibility = View.GONE
+                    if (result.memFusionActive) {
+                        cardMemFusion.visibility = View.VISIBLE
+                        tvMemFusionWarn.text = "MemFusion Active (${result.memFusionMb} MB eMMC Swapfile!)"
+                    } else {
+                        cardMemFusion.visibility = View.GONE
+                    }
                 }
+            } finally {
+                isScanning.set(false)
             }
         }.start()
     }
