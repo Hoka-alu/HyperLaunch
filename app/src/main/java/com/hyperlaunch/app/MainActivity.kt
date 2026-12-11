@@ -8,21 +8,26 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var tvShizukuState: TextView
     private lateinit var tvShizukuHelp: TextView
+    private lateinit var btnAdbPair: Button
+    private lateinit var btnOneClickStart: Button
     private lateinit var btnShizukuAction: Button
     private lateinit var btnUnlockOverlay: Button
     private lateinit var cardMemFusion: LinearLayout
@@ -48,6 +53,8 @@ class MainActivity : AppCompatActivity() {
 
         tvShizukuState = findViewById(R.id.tvShizukuState)
         tvShizukuHelp = findViewById(R.id.tvShizukuHelp)
+        btnAdbPair = findViewById(R.id.btnAdbPair)
+        btnOneClickStart = findViewById(R.id.btnOneClickStart)
         btnShizukuAction = findViewById(R.id.btnShizukuAction)
         btnUnlockOverlay = findViewById(R.id.btnUnlockOverlay)
         cardMemFusion = findViewById(R.id.cardMemFusion)
@@ -63,6 +70,8 @@ class MainActivity : AppCompatActivity() {
 
         setupScaleSpinner()
 
+        btnAdbPair.setOnClickListener { startBuiltInPairingFlow() }
+        btnOneClickStart.setOnClickListener { startOneClickReconnect(null) }
         btnShizukuAction.setOnClickListener { handleShizukuButton() }
         btnUnlockOverlay.setOnClickListener { unlockOverlayAndStats() }
         findViewById<Button>(R.id.btnOpenSettings).setOnClickListener {
@@ -112,8 +121,8 @@ class MainActivity : AppCompatActivity() {
             }
             val full = "$latestReport\n\n--- LAST ACTION ---\n$lastActionLog"
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("HyperLaunch Phase 4 Report", full))
-            Toast.makeText(this, "Phase 4 report copied!", Toast.LENGTH_SHORT).show()
+            cm.setPrimaryClip(ClipData.newPlainText("HyperLaunch Phase 4.5 Report", full))
+            Toast.makeText(this, "Phase 4.5 report copied!", Toast.LENGTH_SHORT).show()
         }
 
         ShizukuBridge.init {
@@ -139,12 +148,96 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun startBuiltInPairingFlow() {
+        if (!ShizukuBridge.isShizukuInstalled(this)) {
+            Toast.makeText(this, "Install Shizuku APK first", Toast.LENGTH_SHORT).show()
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/RikkaApps/Shizuku/releases")))
+            return
+        }
+        AdbPairReceiver.showPairingNotification(this)
+        Toast.makeText(
+            this,
+            "Notification ready! Turn on Wireless debugging -> Pair with code -> pull down notification!",
+            Toast.LENGTH_LONG
+        ).show()
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        } catch (_: Throwable) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    private fun startOneClickReconnect(manualPort: Int?) {
+        if (!LocalAdbManager.hasSavedKeys(this)) {
+            Toast.makeText(this, "Pair once first using 'Pair & Start'!", Toast.LENGTH_LONG).show()
+            return
+        }
+        tvActionResult.text = "Enabling Wireless Debugging & starting Shizuku..."
+        Thread {
+            try {
+                try {
+                    Settings.Global.putInt(contentResolver, "adb_wifi_enabled", 1)
+                    Thread.sleep(1500)
+                } catch (_: Throwable) {
+                }
+                val mgr = LocalAdbManager.getInstance(applicationContext)
+                val out = mgr.oneClickStartShizuku(applicationContext, manualPort)
+                ShizukuBridge.ensureServiceBound()
+                runOnUiThread {
+                    lastActionLog = "1-Click Shizuku Started!\n$out"
+                    tvActionResult.text = lastActionLog
+                    Toast.makeText(this, "Shizuku Started!", Toast.LENGTH_SHORT).show()
+                    updateShizukuUi()
+                    runScan()
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    val err = "${t.javaClass.simpleName}: ${t.message}"
+                    lastActionLog = "Auto-connect failed: $err"
+                    tvActionResult.text = lastActionLog
+                    if (manualPort == null) {
+                        promptForDevicePortOnly()
+                    } else {
+                        Toast.makeText(this, "Failed on port $manualPort: $err", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun promptForDevicePortOnly() {
+        val input = EditText(this).apply {
+            hint = "5-digit port (e.g. 41234)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Enter Wireless Debugging Port")
+            .setMessage("Your key is already saved (no pairing code needed!). Ensure Wi-Fi + Wireless debugging are ON, then type the 5-digit port shown under IP address & Port:")
+            .setView(input)
+            .setPositiveButton("Start Shizuku") { _, _ ->
+                val p = input.text.toString().trim().toIntOrNull()
+                if (p != null && p > 0) {
+                    startOneClickReconnect(p)
+                } else {
+                    Toast.makeText(this, "Invalid port", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("Open Dev Options") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                } catch (_: Throwable) {
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun setupScaleSpinner() {
         val presets = ScalePreset.entries
         val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, presets)
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         spScalePreset.adapter = adapter
-        spScalePreset.setSelection(2) // Default: 0.75x Turbo
+        spScalePreset.setSelection(2)
         spScalePreset.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 selectedScale = presets[pos]
@@ -280,21 +373,25 @@ class MainActivity : AppCompatActivity() {
             ShizukuStatus.NOT_INSTALLED -> {
                 tvShizukuState.text = "Shizuku: Not Installed"
                 tvShizukuState.setTextColor(Color.parseColor("#F85149"))
-                tvShizukuHelp.text = "Tap button below to download Shizuku."
+                tvShizukuHelp.text = "Install Shizuku APK, then tap Pair & Start above."
                 btnShizukuAction.text = "Get Shizuku"
                 btnUnlockOverlay.isEnabled = false
             }
             ShizukuStatus.NOT_RUNNING -> {
                 tvShizukuState.text = "Shizuku: Not Running"
                 tvShizukuState.setTextColor(Color.parseColor("#D29922"))
-                tvShizukuHelp.text = "Start Shizuku via Termux (bash ~/sz.sh) or Wireless Debugging."
+                tvShizukuHelp.text = if (LocalAdbManager.hasSavedKeys(this)) {
+                    "Connect Wi-Fi -> tap '1-Click Start' (or 'Pair & Start' if needed)."
+                } else {
+                    "Connect Wi-Fi -> tap 'Pair & Start' to pair & launch Shizuku directly!"
+                }
                 btnShizukuAction.text = "Open Shizuku"
                 btnUnlockOverlay.isEnabled = false
             }
             ShizukuStatus.PERMISSION_REQUIRED -> {
                 tvShizukuState.text = "Shizuku: Needs Permission"
                 tvShizukuState.setTextColor(Color.parseColor("#58A6FF"))
-                tvShizukuHelp.text = "Tap Grant Access to enable UID 2000 engine."
+                tvShizukuHelp.text = "Tap Connect Shizuku to grant access."
                 btnShizukuAction.text = "Grant Access"
                 btnUnlockOverlay.isEnabled = false
             }
@@ -308,7 +405,7 @@ class MainActivity : AppCompatActivity() {
             ShizukuStatus.READY -> {
                 tvShizukuState.text = "Shizuku: CONNECTED (UID ${ShizukuBridge.getUid()})"
                 tvShizukuState.setTextColor(Color.parseColor("#3FB950"))
-                tvShizukuHelp.text = "Phase 4 Turbo Engine unlocked."
+                tvShizukuHelp.text = "Built-in ADB & Phase 4.5 Turbo Engine ready."
                 btnShizukuAction.text = "Rebind"
                 btnUnlockOverlay.isEnabled = true
             }
@@ -340,7 +437,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 Toast.makeText(
                     this,
-                    if (allowed) "Overlay + UsageStats UNLOCKED!" else "Granted UsageStats; check overlay",
+                    if (allowed) "Overlay + UsageStats + SecureSettings UNLOCKED!" else "Granted; check overlay",
                     Toast.LENGTH_SHORT
                 ).show()
                 runScan()
@@ -349,7 +446,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runScan() {
-        tvHealthBadge.text = "Running Phase 4 Audit..."
+        tvHealthBadge.text = "Running Phase 4.5 Audit..."
         tvHealthBadge.setTextColor(Color.parseColor("#58A6FF"))
 
         val pkg = selectedPkg
