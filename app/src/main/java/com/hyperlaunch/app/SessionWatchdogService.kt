@@ -36,9 +36,13 @@ class SessionWatchdogService : Service() {
         private const val CHANNEL_ID = "hyperlaunch_session"
         private const val NOTIF_ID = 2001
         const val ACTION_RESTORE_NOW = "com.hyperlaunch.app.RESTORE_NOW"
+        const val ACTION_ADB_PAIR = "com.hyperlaunch.app.ACTION_ADB_PAIR"
         const val EXTRA_TARGET_PKG = "target_pkg"
         const val EXTRA_SCALE_LABEL = "scale_label"
         const val EXTRA_AUTO_RESTORE = "auto_restore"
+        private const val EXTRA_DEV_PORT = "dev_port"
+        private const val EXTRA_PAIR_PORT = "pair_port"
+        private const val EXTRA_PAIR_CODE = "pair_code"
 
         fun startSession(
             context: Context,
@@ -50,6 +54,21 @@ class SessionWatchdogService : Service() {
                 putExtra(EXTRA_TARGET_PKG, targetPkg)
                 putExtra(EXTRA_SCALE_LABEL, scaleLabel)
                 putExtra(EXTRA_AUTO_RESTORE, autoRestore)
+            }
+            context.startForegroundService(i)
+        }
+
+        fun startAdbPair(
+            context: Context,
+            devPort: Int,
+            pairPort: Int,
+            code: String
+        ) {
+            val i = Intent(context, SessionWatchdogService::class.java).apply {
+                action = ACTION_ADB_PAIR
+                putExtra(EXTRA_DEV_PORT, devPort)
+                putExtra(EXTRA_PAIR_PORT, pairPort)
+                putExtra(EXTRA_PAIR_CODE, code)
             }
             context.startForegroundService(i)
         }
@@ -95,22 +114,32 @@ class SessionWatchdogService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        createNotificationChannel()
+
+        if (intent?.action == ACTION_ADB_PAIR) {
+            startForeground(NOTIF_ID, buildNotification("Pairing Wireless ADB..."))
+            val devPort = intent.getIntExtra(EXTRA_DEV_PORT, -1).takeIf { it > 0 }
+            val pairPort = intent.getIntExtra(EXTRA_PAIR_PORT, -1)
+            val code = intent.getStringExtra(EXTRA_PAIR_CODE).orEmpty()
+            runAdbPairingJob(devPort, pairPort, code)
+            return START_NOT_STICKY
+        }
+
         if (intent?.action == ACTION_RESTORE_NOW) {
-            createNotificationChannel()
             startForeground(NOTIF_ID, buildNotification("Restoring display & apps..."))
             performFullRestore("Session & Display Restored!")
             return START_NOT_STICKY
         }
 
+        val isSystemRestart = (intent == null)
         targetPkg = intent?.getStringExtra(EXTRA_TARGET_PKG) ?: QuarantineStore.getActiveTargetPkg(this)
         scaleLabel = intent?.getStringExtra(EXTRA_SCALE_LABEL) ?: "Turbo"
         autoRestore = intent?.getBooleanExtra(EXTRA_AUTO_RESTORE, true) ?: true
-        sawTargetForeground = false
+        sawTargetForeground = isSystemRestart && QuarantineStore.isDisplayScaled(this)
         lastKnownFg = null
         awayTicks = 0
         restoring = false
 
-        createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification("Active: ${targetPkg ?: "Session"} ($scaleLabel)"))
 
         if (Settings.canDrawOverlays(this)) {
@@ -126,6 +155,42 @@ class SessionWatchdogService : Service() {
         handler.removeCallbacks(watchdogRunnable)
         removeFloatingPill()
         super.onDestroy()
+    }
+
+    private fun runAdbPairingJob(devPort: Int?, pairPort: Int, code: String) {
+        val appCtx = applicationContext
+        Thread {
+            try {
+                val mgr = LocalAdbManager.getInstance(appCtx)
+                val out = mgr.pairAndStartShizuku(appCtx, devPort, pairPort, code)
+                ShizukuBridge.awaitReady(2000L)
+                handler.post {
+                    Toast.makeText(appCtx, "Shizuku Started! Tap notification.", Toast.LENGTH_LONG).show()
+                }
+                AdbPairReceiver.updateStatusNotification(
+                    appCtx,
+                    "Shizuku Started!",
+                    "Tap here to return to HyperLaunch. Output: ${out.take(120).ifBlank { "OK" }}"
+                )
+            } catch (t: Throwable) {
+                val err = "${t.javaClass.simpleName}: ${t.message}"
+                handler.post {
+                    Toast.makeText(appCtx, "ADB Pair Status: $err", Toast.LENGTH_LONG).show()
+                }
+                AdbPairReceiver.updateStatusNotification(
+                    appCtx,
+                    "ADB Pair Status (Tap to Open HyperLaunch)",
+                    err
+                )
+            } finally {
+                handler.post {
+                    if (pillView == null) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun performFullRestore(toastMsg: String) {
