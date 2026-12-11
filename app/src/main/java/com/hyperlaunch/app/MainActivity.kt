@@ -46,6 +46,17 @@ class MainActivity : AppCompatActivity() {
     private var selectedScale: ScalePreset = ScalePreset.TURBO_75
     private var latestReport: String = ""
     private var lastActionLog: String = "none yet"
+    private var rescueDialogShown = false
+
+    private val shizukuListener: () -> Unit = {
+        runOnUiThread {
+            updateShizukuUi()
+            if (ShizukuBridge.isReady()) {
+                checkScaledDisplaySafety()
+                runScan()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,13 +136,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Phase 4.5 report copied!", Toast.LENGTH_SHORT).show()
         }
 
-        ShizukuBridge.init {
-            runOnUiThread {
-                updateShizukuUi()
-                if (ShizukuBridge.isReady()) runScan()
-            }
-        }
-
+        ShizukuBridge.init(shizukuListener)
         loadAppList()
         updateShizukuUi()
         runScan()
@@ -140,12 +145,42 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateShizukuUi()
-        runScan()
+        if (ShizukuBridge.isReady()) {
+            checkScaledDisplaySafety()
+        }
     }
 
     override fun onDestroy() {
-        ShizukuBridge.release()
+        ShizukuBridge.removeListener(shizukuListener)
         super.onDestroy()
+    }
+
+    private fun checkScaledDisplaySafety() {
+        if (rescueDialogShown) return
+        Thread {
+            val scaled = QuarantineStore.isDisplayScaled(applicationContext) || TurboOptimizer.isWmSizeOverridden()
+            if (scaled) {
+                runOnUiThread {
+                    if (!isFinishing && !rescueDialogShown) {
+                        rescueDialogShown = true
+                        AlertDialog.Builder(this)
+                            .setTitle("Scaled Display Detected")
+                            .setMessage("Your screen resolution is still scaled from an active or interrupted session. Restore native 720p & session apps now?")
+                            .setPositiveButton("Restore 720p") { _, _ ->
+                                rescueDialogShown = false
+                                runEngineAction {
+                                    stopService(Intent(applicationContext, SessionWatchdogService::class.java))
+                                    val d = TurboOptimizer.resetDisplayAndCompositor(applicationContext)
+                                    val q = QuarantineEngine.restoreSessionApps(applicationContext)
+                                    QuarantineReport(true, "Restored Native 720p", "${d.details}\n${q.title}")
+                                }
+                            }
+                            .setNegativeButton("Keep Active") { _, _ -> rescueDialogShown = false }
+                            .show()
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun startBuiltInPairingFlow() {
@@ -182,7 +217,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val mgr = LocalAdbManager.getInstance(applicationContext)
                 val out = mgr.oneClickStartShizuku(applicationContext, manualPort)
-                ShizukuBridge.ensureServiceBound()
+                ShizukuBridge.awaitReady(2500L)
                 runOnUiThread {
                     lastActionLog = "1-Click Shizuku Started!\n$out"
                     tvActionResult.text = lastActionLog
@@ -253,8 +288,8 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Connect Shizuku first!", Toast.LENGTH_SHORT).show()
             return
         }
-        tvActionResult.text = "Compiling $pkg ($mode)... please wait 10-25s..."
-        Toast.makeText(this, "Compiling $pkg to native code...", Toast.LENGTH_SHORT).show()
+        tvActionResult.text = "Compiling $pkg ($mode)... please wait 20-60s..."
+        Toast.makeText(this, "Compiling $pkg to native code (up to 60s)...", Toast.LENGTH_LONG).show()
         Thread {
             val res = TurboOptimizer.compileApp(pkg, mode)
             runOnUiThread {
