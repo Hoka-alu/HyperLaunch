@@ -6,6 +6,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import rikka.shizuku.Shizuku
+import java.util.concurrent.CopyOnWriteArraySet
 
 enum class ShizukuStatus {
     NOT_INSTALLED,
@@ -26,7 +27,10 @@ object ShizukuBridge {
     @Volatile
     private var isBinding = false
 
-    private var onStateChanged: (() -> Unit)? = null
+    @Volatile
+    private var listenersRegistered = false
+
+    private val listeners = CopyOnWriteArraySet<() -> Unit>()
 
     private val userServiceArgs = Shizuku.UserServiceArgs(
         ComponentName(BuildConfig.APPLICATION_ID, ShellUserService::class.java.name)
@@ -43,51 +47,66 @@ object ShizukuBridge {
             if (service != null && service.pingBinder()) {
                 shellService = IShellService.Stub.asInterface(service)
             }
-            onStateChanged?.invoke()
+            notifyListeners()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             isBinding = false
             shellService = null
-            onStateChanged?.invoke()
+            notifyListeners()
         }
     }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         ensureServiceBound()
-        onStateChanged?.invoke()
+        notifyListeners()
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         isBinding = false
         shellService = null
-        onStateChanged?.invoke()
+        notifyListeners()
     }
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == REQ_CODE && grantResult == PackageManager.PERMISSION_GRANTED) {
             ensureServiceBound()
         }
-        onStateChanged?.invoke()
+        notifyListeners()
+    }
+
+    private fun notifyListeners() {
+        for (l in listeners) {
+            try {
+                l.invoke()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun init(listener: () -> Unit) {
-        onStateChanged = listener
+        listeners.add(listener)
+        ensureInitialized()
+        ensureServiceBound()
+    }
+
+    fun removeListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
+
+    fun release() {
+        // Keep core Shizuku binder listeners alive for background SessionWatchdogService
+        listeners.clear()
+    }
+
+    @Synchronized
+    private fun ensureInitialized() {
+        if (listenersRegistered) return
         try {
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(permissionListener)
-            ensureServiceBound()
-        } catch (_: Throwable) {
-        }
-    }
-
-    fun release() {
-        onStateChanged = null
-        try {
-            Shizuku.removeBinderReceivedListener(binderReceivedListener)
-            Shizuku.removeBinderDeadListener(binderDeadListener)
-            Shizuku.removeRequestPermissionResultListener(permissionListener)
+            listenersRegistered = true
         } catch (_: Throwable) {
         }
     }
@@ -150,6 +169,22 @@ object ShizukuBridge {
         }
     }
 
+    fun awaitReady(maxWaitMs: Long = 3000L): Boolean {
+        if (isReady()) return true
+        ensureInitialized()
+        ensureServiceBound()
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            if (isReady()) return true
+            try {
+                Thread.sleep(150L)
+            } catch (_: Throwable) {
+                break
+            }
+        }
+        return isReady()
+    }
+
     fun isReady(): Boolean {
         val svc = shellService ?: return false
         return try {
@@ -169,9 +204,13 @@ object ShizukuBridge {
     }
 
     fun runCommand(command: String): String? {
+        return runCommand(command, 12)
+    }
+
+    fun runCommand(command: String, timeoutSec: Int): String? {
         val svc = shellService ?: return null
         return try {
-            svc.runCommand(command)
+            svc.runCommandWithTimeout(command, timeoutSec)
         } catch (t: Throwable) {
             "ERR: ${t.message}"
         }
