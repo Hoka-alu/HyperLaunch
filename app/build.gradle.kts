@@ -23,7 +23,8 @@ android {
     packaging {
         resources {
             excludes += listOf(
-                "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/versions/*/OSGI-INF/MANIFEST.MF",
+                "META-INF/INDEX.LIST",
                 "META-INF/LICENSE*",
                 "META-INF/NOTICE*",
                 "META-INF/DEPENDENCIES"
