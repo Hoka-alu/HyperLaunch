@@ -123,34 +123,71 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
         return "HyperLaunch";
     }
 
-    public String pairAndStartShizuku(
+    private void safeDisconnect() {
+        try {
+            disconnect();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public synchronized String pairAndStartShizuku(
             @NonNull Context context,
             @Nullable Integer devicePort,
             int pairPort,
             @NonNull String code
     ) throws Exception {
-        boolean paired = pair("127.0.0.1", pairPort, code);
-        if (!paired) {
-            throw new IllegalStateException("Pairing returned false");
+        safeDisconnect();
+        try {
+            boolean paired = pair("127.0.0.1", pairPort, code);
+            if (!paired) {
+                throw new IllegalStateException("Pairing returned false");
+            }
+            if (devicePort != null && devicePort > 0) {
+                connect("127.0.0.1", devicePort);
+            } else {
+                autoConnect(context, 5000);
+            }
+            return bootstrapPermissionsAndShizuku(context.getPackageName());
+        } finally {
+            safeDisconnect();
         }
-        if (devicePort != null && devicePort > 0) {
-            connect("127.0.0.1", devicePort);
-        } else {
-            autoConnect(context, 5000);
-        }
-        return bootstrapPermissionsAndShizuku(context.getPackageName());
     }
 
-    public String oneClickStartShizuku(
+    public synchronized String oneClickStartShizuku(
             @NonNull Context context,
             @Nullable Integer devicePort
     ) throws Exception {
-        if (devicePort != null && devicePort > 0) {
-            connect("127.0.0.1", devicePort);
-        } else {
-            autoConnect(context, 5000);
+        safeDisconnect();
+        try {
+            if (devicePort != null && devicePort > 0) {
+                connect("127.0.0.1", devicePort);
+            } else {
+                autoConnect(context, 5000);
+            }
+            return bootstrapPermissionsAndShizuku(context.getPackageName());
+        } finally {
+            safeDisconnect();
         }
-        return bootstrapPermissionsAndShizuku(context.getPackageName());
+    }
+
+    public synchronized boolean tryEmergencyDisplayReset(@NonNull Context context) {
+        if (!hasSavedKeys(context)) return false;
+        safeDisconnect();
+        try {
+            autoConnect(context, 3000);
+            runShellScript(
+                    "wm size reset; wm density reset; " +
+                    "settings put global window_animation_scale 1.0; " +
+                    "settings put global transition_animation_scale 1.0; " +
+                    "settings put global animator_duration_scale 1.0; " +
+                    "settings put global disable_window_blurs 0"
+            );
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            safeDisconnect();
+        }
     }
 
     private String bootstrapPermissionsAndShizuku(@NonNull String ourPkg) throws Exception {
@@ -158,9 +195,11 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
                 "pm grant " + ourPkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null\n" +
                 "appops set " + ourPkg + " SYSTEM_ALERT_WINDOW allow 2>/dev/null\n" +
                 "appops set " + ourPkg + " GET_USAGE_STATS allow 2>/dev/null\n" +
-                "APK=$(pm path moe.shizuku.privileged.api | tr -d '\\r' | sed 's/package://; s|/base.apk||')\n" +
+                "APK=$(pm path moe.shizuku.privileged.api | head -n 1 | tr -d '\\r' | sed 's/package://; s|/base.apk||')\n" +
                 "LIB=$(ls $APK/lib/*/libshizuku.so 2>/dev/null | head -n 1)\n" +
-                "if [ -n \"$LIB\" ]; then \"$LIB\"; else sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh; fi";
+                "if [ -n \"$LIB\" ]; then \"$LIB\" </dev/null; else sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh </dev/null; fi\n" +
+                "sleep 1\n" +
+                "pgrep -f shizuku_server || echo done";
         return runShellScript(script);
     }
 
@@ -186,7 +225,7 @@ public class LocalAdbManager extends AbsAdbConnectionManager {
             OutputStream os = stream.openOutputStream();
             os.write((script + "\nexit\n").getBytes(StandardCharsets.UTF_8));
             os.flush();
-            reader.join(10_000L);
+            reader.join(12_000L);
         } finally {
             try {
                 stream.close();
