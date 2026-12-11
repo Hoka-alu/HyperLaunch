@@ -19,7 +19,7 @@ object TurboOptimizer {
     fun getDexoptStatus(pkg: String): String {
         if (!ShizukuBridge.isReady() || !SAFE_PKG.matches(pkg)) return "Unavailable"
         return ShizukuBridge.runCommand(
-            "dumpsys package $pkg | sed -n '/Dexopt state:/,/Compiler stats:/p' | head -n 8"
+            "dumpsys package $pkg | sed -n '/Dexopt state:/,/Compiler stats:/p' | head -n 10"
         )?.ifBlank { "No dexopt output" } ?: "Unavailable"
     }
 
@@ -28,12 +28,14 @@ object TurboOptimizer {
         if (!SAFE_PKG.matches(pkg)) return QuarantineReport(false, "Invalid Package", pkg)
         val safeMode = if (mode == "speed") "speed" else "speed-profile"
 
-        val out = ShizukuBridge.runCommand("cmd package compile -m $safeMode -f $pkg", 90) ?: ""
+        val cmd = "cmd package compile -m $safeMode -f $pkg; " +
+            "cmd package compile -m $safeMode --secondary-dex -f $pkg 2>/dev/null || true"
+        val out = ShizukuBridge.runCommand(cmd, 120) ?: ""
         val afterDex = getDexoptStatus(pkg)
         val ok = !out.startsWith("TIMEOUT") && !out.startsWith("[exit=")
         return QuarantineReport(
             ok = ok,
-            title = if (ok) "ART Compiled ($safeMode)" else "Compile Issue ($safeMode)",
+            title = if (ok) "ART Compiled ($safeMode + Secondary)" else "Compile Issue ($safeMode)",
             details = "Target: $pkg\nResult: ${out.ifBlank { "Success" }}\n\n$afterDex"
         )
     }
@@ -49,12 +51,12 @@ object TurboOptimizer {
         val cmds = mutableListOf(
             "settings put global window_animation_scale 0.0",
             "settings put global transition_animation_scale 0.0",
-            "settings put global animator_duration_scale 0.0",
+            "settings put global animator_duration_scale 0.5",
             "settings put global disable_window_blurs 1",
             "settings put global accessibility_reduce_transparency 1"
         )
 
-        var appliedDesc = "Animations=0, Blurs=OFF"
+        var appliedDesc = "WinAnim=0, AnimDur=0.5, Blurs=OFF"
         if (preset != ScalePreset.NATIVE) {
             val baseSize = ShizukuBridge.runCommand("wm size") ?: ""
             val baseDens = ShizukuBridge.runCommand("wm density") ?: ""
@@ -65,14 +67,15 @@ object TurboOptimizer {
             val h = sizeMatch?.groupValues?.get(2)?.toIntOrNull() ?: 1612
             val dpi = densMatch?.groupValues?.get(1)?.toIntOrNull() ?: 320
 
-            val newW = ((w * preset.factor) / 4.0).roundToInt() * 4
-            val newH = ((h * preset.factor) / 4.0).roundToInt() * 4
+            // 16-pixel alignment for PowerVR tiles & H.264/HEVC video macroblocks
+            val newW = ((w * preset.factor) / 16.0).roundToInt() * 16
+            val newH = ((h * preset.factor) / 16.0).roundToInt() * 16
             val newDpi = (dpi * preset.factor).roundToInt().coerceAtLeast(140)
 
             cmds += "wm size ${newW}x${newH}"
             cmds += "wm density $newDpi"
             QuarantineStore.setDisplayScaled(context, true)
-            appliedDesc = "${newW}x${newH} @ ${newDpi}dpi + Animations=0 + Blurs=OFF"
+            appliedDesc = "${newW}x${newH} @ ${newDpi}dpi + Blurs=OFF"
         }
 
         ShizukuBridge.runCommand(cmds.joinToString("; "), 15)
